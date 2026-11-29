@@ -1,8 +1,0 @@
-blank_issues_enabled: false
-contact_links:
-  - name: 安全漏洞
-    url: https://github.com/Thursday0130/Bili-ultimate-downloader/security/advisories/new
-    about: 请勿公开披露可利用细节；优先使用私密安全渠道。
-  - name: 使用说明 / FAQ
-    url: https://github.com/Thursday0130/Bili-ultimate-downloader#readme
-    about: 安装、权限、常见问题先看 README。

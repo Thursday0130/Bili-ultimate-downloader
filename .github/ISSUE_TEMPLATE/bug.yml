@@ -1,0 +1,51 @@
+name: Bug report
+description: 报告脚本问题或 B 站改版导致的失效
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        请先确认已阅读 README 与 FAQ，并删除 Cookie、Token、真实 UID、下载记录等敏感信息。
+  - type: input
+    id: version
+    attributes:
+      label: 脚本版本
+      placeholder: V1.0.0
+    validations:
+      required: true
+  - type: input
+    id: browser
+    attributes:
+      label: 浏览器与脚本管理器
+      placeholder: Edge 142 / Tampermonkey 5.x
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: 影响范围
+      options:
+        - 图文动态
+        - 视频
+        - 封面
+        - 专栏 HTML
+        - 队列 / 暂停 / 接力
+        - 下载记录 / 去重
+        - 设置 / 国际化
+        - 安装 / 权限
+        - 其他
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      placeholder: 1. 打开…… 2. 点击…… 3. 看到……
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: 控制台日志（已脱敏）
+      render: text

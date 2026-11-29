@@ -1,62 +1,41 @@
-# 发布前操作清单
+# 发布状态与后续操作
 
-本目录已经是可上传的 GitHub 仓库内容，并已完成本地 Git 初始化：
+## 已完成
 
+- GitHub 仓库：<https://github.com/Thursday0130/Bili-ultimate-downloader>
 - 分支：`main`
-- 提交：`3397012 release: V1.0.0`
 - 标签：`v1.0.0`
-- 远端：`https://github.com/Thursday0130/Bili-ultimate-downloader.git`
+- Release：<https://github.com/Thursday0130/Bili-ultimate-downloader/releases/tag/v1.0.0>
+- 稳定下载地址：
+  <https://github.com/Thursday0130/Bili-ultimate-downloader/releases/latest/download/bili-ultimate-downloader.user.js>
+- GitHub Actions `ci`：Node 20 / 22 均通过。
 
-当前网络访问 GitHub 被重置，且本机没有可用的 GitHub 凭据，因此无法替你完成 `push` 和网页 Release。请在 GitHub 网页或已登录的 Git 客户端完成下面两步。
+## 仓库设置
 
-## 1. 创建仓库
-
-- 仓库名：`Bili-ultimate-downloader`
-- 可见性：Public
 - 默认分支：`main`
-- 描述：`Bilibili image/video/cover archiver userscript for Chromium (File System Access API).`
-- Topics：`bilibili` `userscript` `tampermonkey` `archiver` `javascript`
+- Homepage：已指向仓库
+- Topics：`bilibili` `userscript` `tampermonkey` `archiver` `javascript` `download-manager`
+- 私密漏洞报告：已启用
+- Issue 模板与 CI 已生效
 
-## 2. 推送本地仓库
+## 发布后验证
 
-```bash
-cd "D:\Files\Codex projects\bili DL\final"
-git push -u origin main
-git push origin v1.0.0
-```
+- [x] Release 资源可下载，文件名 `bili-ultimate-downloader.user.js`
+- [x] 下载文件与本地最终脚本 SHA-256 一致
+- [ ] 在干净浏览器配置中安装，确认语言弹窗、合规声明、目录绑定
+- [ ] 打开 `search.bilibili.com/all?keyword=…`，确认视频卡片与 `/video` 一致
+- [ ] 创建两个队列，确认并行超限提示、点击展开上限设置、恢复后提示消失
+- [ ] 确认 About 的 Homepage 与 Issues 可用
 
-如果推送时提示认证，请使用 GitHub 的 Personal Access Token 或已登录的凭据管理器。
+## 后续发版
 
-## 3. 发布 Release
+1. 修改脚本与 `SCRIPT_VERSION`。
+2. 更新 `CHANGELOG.md` / `RELEASE_NOTES.md`。
+3. 跑 `node --check "Bili ultimate downloader V1.0.0.user.js"` 与 `node selftest.cjs`。
+4. 提交并打新 tag（如 `v1.0.1`）。
+5. 在 GitHub Release 上传新资源，**资源名保持** `bili-ultimate-downloader.user.js`，这样 `@updateURL` / `@downloadURL` 不需要改。
 
-- Tag：`v1.0.0`
-- Title：`V1.0.0`
-- 说明：复制 `RELEASE_NOTES.md`
-- 附件：上传 `Bili ultimate downloader V1.0.0.user.js`，并把 Release 资源重命名为：
-
-  `bili-ultimate-downloader.user.js`
-
-这一步很重要：脚本里的 `@updateURL` / `@downloadURL` 指向：
-
-`https://github.com/Thursday0130/Bili-ultimate-downloader/releases/latest/download/bili-ultimate-downloader.user.js`
-
-## 4. 仓库设置
-
-- Settings → Pages：不需要。
-- Settings → Security → Advisories：启用私密漏洞报告。
-- Settings → Actions：允许 workflow 运行；CI 会执行 `node --check` 与 `node selftest.cjs`。
-- 建议在 About 中填写仓库描述、Topics 和 Releases 链接。
-
-## 5. 发布前最后验证
-
-- [ ] GitHub Actions 两个 Node 版本均通过。
-- [ ] 下载 Release 资源，确认文件名是 `bili-ultimate-downloader.user.js`。
-- [ ] 在干净浏览器配置中安装，确认语言弹窗、合规声明、目录绑定。
-- [ ] 打开 `search.bilibili.com/all?keyword=…`，确认视频卡片与 `/video` 一致。
-- [ ] 创建两个队列，确认并行超限提示、点击展开上限设置、恢复后提示消失。
-- [ ] 确认 About 的 Homepage 为仓库地址，Issues 可用。
-
-## 6. 不要上传
+## 不要上传
 
 - `pre-release/` 里的历史脚本与草稿。
 - 任何 Cookie、Token、真实 UID、下载记录、个人绝对路径。

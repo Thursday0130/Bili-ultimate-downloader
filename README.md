@@ -1,4 +1,4 @@
-# Bili ultimate downloader
+﻿# Bili ultimate downloader
 
 [GitHub 仓库](https://github.com/Thursday0130/Bili-ultimate-downloader) · [Issues](https://github.com/Thursday0130/Bili-ultimate-downloader/issues) · [English](README.en.md)
 
@@ -108,10 +108,10 @@
 ## 开发
 
 ```bash
-node --check "Bili ultimate downloader V1.0.0.user.js"
+node --check "JS/Bili ultimate downloader V1.0.0.user.js"
 ```
 
-- `Bili ultimate downloader V1.0.0.user.js`：发布源文件（单文件，无构建步骤）。
+- `JS/Bili ultimate downloader V1.0.0.user.js`：发布源文件（单文件，无构建步骤）。
 
 欢迎 Issue / PR；提交前请先跑上面的检查。请勿在 Issue 中贴 Cookie、Token、真实下载记录或未脱敏的本地路径。
 
@@ -122,4 +122,5 @@ node --check "Bili ultimate downloader V1.0.0.user.js"
 - 本项目与哔哩哔哩（Bilibili）无关联，未获得官方授权；名称/商标归其权利人所有。
 - 仅用于个人学习与备份；请遵守 B 站用户协议、版权法与内容作者的许可，不要用于批量传播或商业用途。
 - 使用本工具产生的任何后果由使用者自行承担。
+
 

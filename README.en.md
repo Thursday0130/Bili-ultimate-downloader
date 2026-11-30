@@ -1,4 +1,4 @@
-# Bili ultimate downloader
+﻿# Bili ultimate downloader
 
 [Repository](https://github.com/Thursday0130/Bili-ultimate-downloader) · [Issues](https://github.com/Thursday0130/Bili-ultimate-downloader/issues) · [简体中文](README.md)
 
@@ -108,10 +108,10 @@ Screenshots live in [docs/screenshots](docs/screenshots/). After adding images, 
 ## Development
 
 ```bash
-node --check "Bili ultimate downloader V1.0.0.user.js"
+node --check "JS/Bili ultimate downloader V1.0.0.user.js"
 ```
 
-- `Bili ultimate downloader V1.0.0.user.js`: release source (single file, no build step).
+- `JS/Bili ultimate downloader V1.0.0.user.js`: release source (single file, no build step).
 
 Issues and PRs are welcome. Please run the checks above before submitting. Do not post cookies, tokens, real download records or unredacted local paths in issues.
 
@@ -122,4 +122,5 @@ Issues and PRs are welcome. Please run the checks above before submitting. Do no
 - Not affiliated with Bilibili; names and trademarks belong to their owners.
 - For personal study and backup only. Respect Bilibili’s terms, copyright law and content licenses. Do not use it for mass redistribution or commercial purposes.
 - Use at your own risk.
+
 

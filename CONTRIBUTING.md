@@ -1,4 +1,4 @@
-# 贡献指南
+﻿# 贡献指南
 
 ## 开发环境
 
@@ -6,7 +6,7 @@
 - 任意 Chromium 内核浏览器 + Tampermonkey（真实浏览器 smoke test）。
 
 ```bash
-node --check "Bili ultimate downloader V1.0.0.user.js"
+node --check "JS/Bili ultimate downloader V1.0.0.user.js"
 ```
 
 ## 提交前
@@ -29,4 +29,5 @@ node --check "Bili ultimate downloader V1.0.0.user.js"
 - 一个 PR 只做一件事，说明复现步骤、影响范围、验证结果。
 - 涉及 UI 的 PR 附截图/GIF；涉及网络的 PR 说明使用的接口与失败回退。
 - 维护者可能要求拆分或补充说明。
+
 

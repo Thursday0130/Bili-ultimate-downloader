@@ -19,6 +19,27 @@
 
 ---
 
+## 如何安装
+
+**方式一：Greasy Fork（推荐）**
+
+1. 安装 [Tampermonkey](https://www.tampermonkey.net/)（Edge 可用 Tampermonkey 或兼容管理器）。
+2. 打开 [Greasy Fork 脚本页](https://greasyfork.org/zh-CN/scripts/608215-bili-ultimate-downloader)。
+3. 点击「安装此脚本」，确认安装。
+4. 打开任意支持的 B 站页面，右侧会出现悬浮球或下载面板。
+
+**方式二：GitHub Release**
+
+1. 打开 [最新 Release](https://github.com/Thursday0130/Bili-ultimate-downloader/releases/latest)。
+2. 下载 `bili-ultimate-downloader.user.js`。
+3. 在 Tampermonkey 中导入并确认安装。
+
+> 需要 **File System Access API**：仅支持 Chromium 110+（Chrome / Edge / 同内核浏览器）。  
+> Firefox、Safari 不支持直接写入本地文件夹。
+
+---
+
+
 ## 1. 这是什么
 
 **Bili ultimate downloader** 是一个运行在 Chromium / Edge 浏览器中的 Tampermonkey（或兼容管理器）用户脚本。
@@ -97,25 +118,7 @@
 
 ## 3. 如何使用
 
-### 3.1 如何安装
-
-**方式一：Greasy Fork（推荐）**
-
-1. 安装 [Tampermonkey](https://www.tampermonkey.net/)（Edge 可用 Tampermonkey 或兼容管理器）。
-2. 打开 [Greasy Fork 脚本页](https://greasyfork.org/zh-CN/scripts/608215-bili-ultimate-downloader)。
-3. 点击「安装此脚本」，确认安装。
-4. 打开任意支持的 B 站页面，右侧会出现悬浮球或下载面板。
-
-**方式二：GitHub Release**
-
-1. 打开 [最新 Release](https://github.com/Thursday0130/Bili-ultimate-downloader/releases/latest)。
-2. 下载 `bili-ultimate-downloader.user.js`。
-3. 在 Tampermonkey 中导入并确认安装。
-
-> 需要 **File System Access API**：仅支持 Chromium 110+（Chrome / Edge / 同内核浏览器）。  
-> Firefox、Safari 不支持直接写入本地文件夹。
-
-### 3.2 绑定并授权本地文件夹
+### 3.1 绑定并授权本地文件夹
 
 1. 第一次打开脚本时，先选择界面语言（中文 / English）。
 2. 点击面板里的「选择并授权文件夹」。
@@ -138,7 +141,7 @@
 </p>
 </blockquote>
 
-### 3.3 UI 分区介绍
+### 3.2 UI 分区介绍
 
 主面板顶部有五个页签：
 
@@ -179,9 +182,9 @@
 </p>
 </blockquote>
 
-### 3.4 下载方式
+### 3.3 下载方式
 
-#### 3.4.1 单独下载
+#### 3.3.1 单独下载
 
 **适用范围**
 
@@ -213,7 +216,7 @@
 </p>
 </blockquote>
 
-#### 3.4.2 队列下载
+#### 3.3.2 队列下载
 
 **适用范围**
 
@@ -267,7 +270,7 @@
 - 同一内容不要同时开多个标签页重复入队，可能造成重复下载。
 - 队列窗口的 X 会取消并清空队列，但已经成功落盘的文件不会被删除。
 
-#### 3.4.3 点击立即下载
+#### 3.3.3 点击立即下载
 
 **适用范围**
 
@@ -291,9 +294,9 @@
 - 视频任务仍受视频并发、分片并发和队列锁约束。
 - 立即下载不会自动合并到已有批量队列；需要排队时请使用队列模式。
 
-### 3.5 反风控
+### 3.4 反风控
 
-#### 3.5.1 反风控策略清单
+#### 3.4.1 反风控策略清单
 
 | 策略 | 说明 |
 | --- | --- |
@@ -335,7 +338,7 @@
   </tr>
 </table>
 
-#### 3.5.2 设置建议
+#### 3.4.2 设置建议
 
 **第一次使用：保守配置**
 

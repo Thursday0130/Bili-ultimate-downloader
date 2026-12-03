@@ -1,10 +1,12 @@
 # Bili ultimate downloader
 
+<blockquote>
 <p align="center">
   <img src="docs/screenshots/icon.png" alt="Bili ultimate downloader" width="336">
   <br>
   <sub>项目图标</sub>
 </p>
+</blockquote>
 
 [GitHub 仓库](https://github.com/Thursday0130/Bili-ultimate-downloader) · [Greasy Fork](https://greasyfork.org/zh-CN/scripts/608215-bili-ultimate-downloader) · [Issues](https://github.com/Thursday0130/Bili-ultimate-downloader/issues) · [English](README.en.md)
 
@@ -83,11 +85,13 @@
 - 多个队列窗口可拖动、缩放、暂停、继续、重试、清空、最小化。
 - 队列因并行上限被搁置时，窗口顶部显示闪烁的「并行任务数超限」，点击可直接打开对应设置。
 
+<blockquote>
 <p align="left">
   <img src="docs/screenshots/main-panel.png" alt="主面板与下载队列总览" width="820">
   <br>
   <sub><strong>图 1</strong>　主面板与下载队列总览。展示五个页签、内容模式、主要操作按钮与队列状态。</sub>
 </p>
+</blockquote>
 
 ---
 
@@ -126,11 +130,13 @@
 - 建议使用独立归档目录，不要直接选择系统盘根目录或包含大量无关文件的目录。
 - 下载记录文件 `bili-dl-status.json` 会写在归档目录根部，请不要手动删除或随意编辑。
 
+<blockquote>
 <p align="left">
   <img src="docs/screenshots/storage-binding.png" alt="绑定并授权本地文件夹" width="420">
   <br>
   <sub><strong>图 2</strong>　本地文件夹绑定。显示已绑定目录路径、重新选择与读写检测入口。</sub>
 </p>
+</blockquote>
 
 ### 3.3 UI 分区介绍
 
@@ -157,17 +163,21 @@
 - 右侧：任务类型与 `xx/xx` 进度摘要。
 - 因并行上限等待时：X 按钮右侧显示闪烁的「并行任务数超限」。
 
+<blockquote>
 <p align="left">
   <img src="docs/screenshots/select-toolbar.png" alt="底部勾选工具栏" width="760">
   <br>
   <sub><strong>图 3</strong>　底部勾选工具栏。显示已选数量、入队下载、全选已加载、清空与退出模式。</sub>
-</p>                      
+</p>
+</blockquote>                      
 
+<blockquote>
 <p align="left">
   <img src="docs/screenshots/queue-window.png" alt="下载队列窗口" width="380">
   <br>
   <sub><strong>图 4</strong>　下载队列窗口。展示任务列表、总进度、暂停、清空与重试操作。</sub>
 </p>
+</blockquote>
 
 ### 3.4 下载方式
 
@@ -195,11 +205,13 @@
 - 如果当前视频已存在记录，脚本会按重复文件策略处理。
 - 未绑定目录时会改为浏览器默认下载，无法使用续传和混流。
 
+<blockquote>
 <p align="left">
   <img src="docs/screenshots/video-preferences.png" alt="视频下载偏好设置" width="300">
   <br>
   <sub><strong>图 5</strong>　视频下载偏好。展示格式、清晰度、音轨、附加内容与混流输出选项。</sub>
 </p>
+</blockquote>
 
 #### 3.4.2 队列下载
 
@@ -222,11 +234,13 @@
 4. 队列窗口出现后，点击 `▶` 开始下载。
 5. 需要下载“自上次下载后新增的内容”时，使用「下载更新内容」。
 
+<blockquote>
 <p align="left">
   <img src="docs/screenshots/select-mode.png" alt="勾选模式" width="820">
   <br>
   <sub><strong>图 6</strong>　勾选模式。展示卡片左上角勾选状态与底部入队工具栏。</sub>
 </p>
+</blockquote>
 
 **下载队列并行规则**
 
@@ -301,10 +315,14 @@
 
 <table>
   <tr>
-    <td valign="top" width="38%">
-      <img src="docs/screenshots/risk-panel.png" alt="反风控设置" width="300">
-      <br>
-      <sub><strong>图 7</strong>　反风控设置页。</sub>
+    <td valign="top" width="26%">
+      <blockquote>
+        <p align="left">
+          <img src="docs/screenshots/risk-panel.png" alt="反风控设置" width="150">
+          <br>
+          <sub><strong>图 7</strong>　反风控设置页。</sub>
+        </p>
+      </blockquote>
     </td>
     <td valign="top">
       <strong>图中设置说明</strong><br><br>
@@ -375,10 +393,14 @@
 
 <table>
   <tr>
-    <td valign="top" width="40%">
-      <img src="docs/screenshots/records-panel.png" alt="下载记录页" width="320">
-      <br>
-      <sub><strong>图 8</strong>　下载记录页。</sub>
+    <td valign="top" width="28%">
+      <blockquote>
+        <p align="left">
+          <img src="docs/screenshots/records-panel.png" alt="下载记录页" width="160">
+          <br>
+          <sub><strong>图 8</strong>　下载记录页。</sub>
+        </p>
+      </blockquote>
     </td>
     <td valign="top">
       <strong>图中功能说明</strong><br><br>

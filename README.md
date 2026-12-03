@@ -1,7 +1,7 @@
 # Bili ultimate downloader
 
 <p align="center">
-  <img src="docs/screenshots/icon.png" alt="Bili ultimate downloader" width="112">
+  <img src="docs/screenshots/icon.png" alt="Bili ultimate downloader" width="336">
 </p>
 
 [GitHub 仓库](https://github.com/Thursday0130/Bili-ultimate-downloader) · [Greasy Fork](https://greasyfork.org/zh-CN/scripts/608215-bili-ultimate-downloader) · [Issues](https://github.com/Thursday0130/Bili-ultimate-downloader/issues) · [English](README.en.md)
@@ -81,7 +81,9 @@
 - 多个队列窗口可拖动、缩放、暂停、继续、重试、清空、最小化。
 - 队列因并行上限被搁置时，窗口顶部显示闪烁的「并行任务数超限」，点击可直接打开对应设置。
 
-![主面板与下载队列总览](docs/screenshots/main-panel.png)
+<p align="center">
+  <img src="docs/screenshots/main-panel.png" alt="主面板与下载队列总览" width="820">
+</p>
 
 ---
 
@@ -120,7 +122,9 @@
 - 建议使用独立归档目录，不要直接选择系统盘根目录或包含大量无关文件的目录。
 - 下载记录文件 `bili-dl-status.json` 会写在归档目录根部，请不要手动删除或随意编辑。
 
-![绑定并授权本地文件夹](docs/screenshots/storage-binding.png)
+<p align="center">
+  <img src="docs/screenshots/storage-binding.png" alt="绑定并授权本地文件夹" width="420">
+</p>
 
 ### 3.3 UI 分区介绍
 
@@ -147,9 +151,13 @@
 - 右侧：任务类型与 `xx/xx` 进度摘要。
 - 因并行上限等待时：X 按钮右侧显示闪烁的「并行任务数超限」。
 
-![底部勾选工具栏](docs/screenshots/select-toolbar.png)                      
+<p align="center">
+  <img src="docs/screenshots/select-toolbar.png" alt="底部勾选工具栏" width="760">
+</p>                      
 
-![下载队列窗口](docs/screenshots/queue-window.png)
+<p align="center">
+  <img src="docs/screenshots/queue-window.png" alt="下载队列窗口" width="380">
+</p>
 
 ### 3.4 下载方式
 
@@ -177,7 +185,9 @@
 - 如果当前视频已存在记录，脚本会按重复文件策略处理。
 - 未绑定目录时会改为浏览器默认下载，无法使用续传和混流。
 
-![视频下载偏好设置](docs/screenshots/video-preferences.png)
+<p align="center">
+  <img src="docs/screenshots/video-preferences.png" alt="视频下载偏好设置" width="300">
+</p>
 
 #### 3.4.2 队列下载
 
@@ -200,7 +210,9 @@
 4. 队列窗口出现后，点击 `▶` 开始下载。
 5. 需要下载“自上次下载后新增的内容”时，使用「下载更新内容」。
 
-![勾选模式](docs/screenshots/select-mode.png)
+<p align="center">
+  <img src="docs/screenshots/select-mode.png" alt="勾选模式" width="820">
+</p>
 
 **下载队列并行规则**
 
@@ -273,7 +285,9 @@
 | 单标签页下载 | 视频下载复用专用标签页，减少反复加载 |
 | 保活 | 可申请屏幕唤醒锁、播放静音音频，降低后台休眠概率 |
 
-![反风控设置](docs/screenshots/risk-panel.png)
+<p align="center">
+  <img src="docs/screenshots/risk-panel.png" alt="反风控设置" width="300">
+</p>
 
 #### 3.5.2 设置建议
 
@@ -331,7 +345,9 @@
   - 删除某个用户的下载记录；
   - 重新扫描文件目录（外部增删文件后）。
 
-![下载记录页](docs/screenshots/records-panel.png)
+<p align="center">
+  <img src="docs/screenshots/records-panel.png" alt="下载记录页" width="320">
+</p>
 
 ### 4.3 命名规则
 

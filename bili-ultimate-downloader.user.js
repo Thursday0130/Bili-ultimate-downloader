@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bili ultimate downloader
 // @namespace    bili-ultimate-downloader
-// @version      1.0.0
+// @version      1.0.1
 // @description  Archive Bilibili image posts, covers, and videos with resumable downloads, multi-audio support, queues, and optional WASM muxing.
 // @description:zh-CN  B站图文动态、视频与封面批量下载归档，支持断点续传、多音轨、队列和 WASM 混流。
 // @author       Thursday_0130@outlook.com
@@ -60,7 +60,7 @@
   const PRODUCT_NAME = 'Bili ultimate downloader';
   const SPACE_ORIGIN = 'https://space.bilibili.com';
   const API = 'https://api.bilibili.com';
-  const SCRIPT_VERSION = 'V1.0.0';
+  const SCRIPT_VERSION = 'V1.0.1';
 
   const DEFAULTS = {
     cfgVersion: 28,
@@ -90,7 +90,7 @@
     orderByTime: false,
 
     autoRename: true,
-    skipCharging: false,
+    skipCharging: true,
     saveText: false,
     mergeText: false,
     
@@ -127,6 +127,7 @@
     launcherEdge: 'right',
     launcherEdgePos: 50,
     queueLauncherSize: 40,
+    dynamicQuickSize: 30,
     panelPos: { left: 1543, top: 114 },
     themeColor: '#FB7299',
     keepAwake: true,
@@ -708,7 +709,7 @@
       '抓取范围': 'Fetch range', '0 表示不限制；修改后仅影响之后的列表抓取。': '0 means unlimited; changes apply to future list fetches.',
       '导出下载记录 JSON': 'Export download records JSON', '导入下载记录 JSON': 'Import download records JSON',
       '导出失败清单（含失败原因）': 'Export failed tasks', '备份全部脚本设置（JSON）': 'Backup all settings (JSON)',
-      '导入全部脚本设置（JSON）': 'Import all settings (JSON)', '删除有关此用户的下载记录': 'Delete this user’s records',
+      '导入全部脚本设置（JSON）': 'Import all settings (JSON)',
       '仅备份设置；导入会覆盖当前设置并刷新。': 'Backup settings only; import replaces current settings.',
       '收起': 'Collapse', '入队下载': 'Add to queue', '全选已加载': 'Select all loaded', '清空': 'Clear',
       '点击卡片立即下载': 'Click a card to download', '退出模式': 'Exit mode', '视频抓取': 'Video fetch',
@@ -723,7 +724,7 @@
       '清空此队列': 'Clear this queue', '清空队列': 'Clear queue', '取消此项': 'Cancel this task',
       '清除这条任务的临时文件（.part 等）并从队列移除': 'Remove task and its temp files',
       '当前没有下载任务': 'No download tasks', '开始设置': 'Open settings',
-      '下载': 'Download', '开关板': 'Switches', '设置': 'Settings', '反风控': 'Anti-risk', '记录': 'Records',
+      '下载': 'Download', '开关板': 'Switches', '设置': 'Settings', '反风控': 'Anti-risk', '关于': 'About', '记录': 'Records',
       '界面语言': 'Language', '中文': '中文', '切换到 English 后立即生效。': 'Takes effect immediately.',
       '选择界面语言': 'Choose language', 'Choose language': 'Choose language',
       '脚本仅供个人存档互联网内容使用，不当使用或二次传播造成的侵权责任与作者无关':
@@ -747,7 +748,7 @@
       '保存动态文字': 'Save post text',
       '合并动态文字为一个 txt': 'Merge post text into one txt',
       '图文专栏保存为HTML': 'Save image posts/articles as HTML',
-      '跳过充电专属内容': 'Skip charging-only content',
+      '智能处理充电专属内容': 'Smart charging-content handling',
       '显示已下载绿色描边': 'Green outline for downloaded items',
       '描边宽度': 'Outline width',
       '显示已下载对勾': 'Checkmark for downloaded items',
@@ -768,7 +769,7 @@
       '下载时申请屏幕唤醒锁': 'Request screen wake lock while downloading',
       '播放静音音频保活': 'Play silent audio to keep the page alive',
       '记录详细调试日志': 'Verbose debug logs',
-      '下载队列悬浮球直径': 'Queue floating ball size',
+      '下载队列悬浮球直径': 'Queue floating ball size', '动态页快速下载按钮直径': 'Dynamic quick-download button size',
       '主面板高度自适应内容': 'Main panel auto height',
       '全部字体缩放': 'Global font scale',
       '主面板不透明度': 'Main panel opacity',
@@ -835,7 +836,6 @@
       [/（读写已验证）/g, ' (read/write verified)'],
       [/（读写未验证：/g, ' (not verified: '],
       [/下载记录读取自 /g, 'Records loaded from '],
-      [/删除有关此用户的下载记录/g, 'Delete this user’s records'],
       [/仅支持点击立即下载（按作者归档）/g, 'click-to-download only (archived by author)'],
       [/仅支持勾选加入下载队列（按专题归档）/g, 'select-to-queue only (archived by topic)'],
       [/^已暂停：等待选择多分P下载方式…$/, 'Paused: choose how to handle multi-part videos…'],
@@ -2372,33 +2372,73 @@
     },
 
     findNickname() {
+      /*
+       * 只在“空间页头部”找昵称。旧实现用 [class*="nickname"] 扫全页，
+       * 动态列表里每条动态也有昵称，导致三个状态圆点被挂到列表昵称上。
+       * 这里同时用“头部容器 + 排除动态卡片 + 顶部位置”三重约束。
+       */
+      const HEADER_SELS = [
+        '.space-header', '.header-entry', '.header-entry-mini', '.h-inner',
+        '.bili-user-profile', '.up-info', '.space-info', '.user-profile',
+        '[class*="space-header"]', '[class*="header-entry"]', '[class*="up-info"]',
+      ];
+      const BAD_SELS = [
+        '[data-bd-card]', '[data-bd-ui]', '.bili-dyn-item', '.bili-dyn-list',
+        '.bili-dyn-list__item', '.opus-card', '.bili-video-card', '.video-card-common',
+        '[class*="dyn-card"]', '[class*="dynamic-card"]', '[class*="feed-card"]',
+      ];
+      const inBad = (n) => {
+        for (let i = 0; i < BAD_SELS.length; i++) {
+          try { if (n.closest(BAD_SELS[i])) return true; } catch (e) {  }
+        }
+        return false;
+      };
+      const inHeader = (n) => {
+        for (let i = 0; i < HEADER_SELS.length; i++) {
+          try { if (n.closest(HEADER_SELS[i])) return true; } catch (e) {  }
+        }
+        return false;
+      };
+      const usable = (n) => {
+        if (!n || (n.closest && n.closest('[data-bd-ui]')) || inBad(n)) return false;
+        const r = n.getBoundingClientRect ? n.getBoundingClientRect() : null;
+        if (!r || r.width <= 0 || r.height <= 0 || r.top < -20) return false;
+        // 用户主页头部在首屏上方；动态列表的昵称会明显更低。
+        if (r.top > (inHeader(n) ? 520 : 300)) return false;
+        return inHeader(n) || (r.top <= 230 && r.left < (window.innerWidth || 1920) * 0.55);
+      };
       const sels = ['#h-name', '.h-name', '.nickname', '.up-name', '.user-name',
         '[class*="nickname"]', '[class*="up-name"]'];
+      const candidates = [];
       for (let i = 0; i < sels.length; i++) {
         let nodes = [];
         try { nodes = document.querySelectorAll(sels[i]); } catch (e) { nodes = []; }
         for (let j = 0; j < nodes.length; j++) {
           const n = nodes[j];
-          if (!n || (n.closest && n.closest('[data-bd-ui]'))) continue;
-          const r = n.getBoundingClientRect ? n.getBoundingClientRect() : null;
-          if (!r || r.width <= 0 || r.height <= 0 || r.top < -20) continue;
-          return n;
+          if (!usable(n)) continue;
+          const r = n.getBoundingClientRect();
+          candidates.push({ node: n, top: r.top, left: r.left });
         }
+      }
+      if (candidates.length) {
+        candidates.sort((a, b) => (a.top - b.top) || (a.left - b.left));
+        return candidates[0].node;
       }
       const name = String(PAGE.name || '').trim();
       if (!name) return null;
       let all = [];
       try { all = document.querySelectorAll('h1,h2,h3,span,div,a'); } catch (e) { all = []; }
+      const fallback = [];
       for (let i = 0; i < all.length && i < 4000; i++) {
         const n = all[i];
         if (!n || n.children.length) continue;
         if (String(n.textContent || '').trim() !== name) continue;
-        if (n.closest && n.closest('[data-bd-ui]')) continue;
-        const r = n.getBoundingClientRect ? n.getBoundingClientRect() : null;
-        if (!r || r.width <= 0 || r.top < 0 || r.top > 480) continue;
-        return n;
+        if (!usable(n)) continue;
+        const r = n.getBoundingClientRect();
+        fallback.push({ node: n, top: r.top, left: r.left });
       }
-      return null;
+      fallback.sort((a, b) => (a.top - b.top) || (a.left - b.left));
+      return fallback.length ? fallback[0].node : null;
     },
 
     buildRow(nick) {
@@ -2752,6 +2792,10 @@
     _reqPromise: null,
     permDenied: false,
     supported: typeof uWin.showDirectoryPicker === 'function',
+    _trusted: false,
+    _permissionTried: false,
+    _lastGestureAt: 0,
+    _restoreTimer: 0,
     _rootEntries: null,
     _logsLoaded: false,
     _allLogsLoaded: false,
@@ -2793,11 +2837,59 @@
     },
 
     async init() {
-      try { this.handle = await idbGetFast('dir', 1500); } catch (e) { this.handle = null; }
-      if (this.handle) {
-        await this.validateBinding();
-        try { await timeoutStep(this.loadDownloadLogs(), 8000, '读取下载记录'); } catch (e) {  }
+      /*
+       * 目录句柄必须尽量恢复：旧实现的 1.5s 超时会把“IndexedDB 慢”误判成
+       * “没有绑定”，随后重新要求用户选目录。这里先快速取，失败后再直接
+       * 取一次；恢复后先按可信绑定放行，权限/读写校验放到后台，避免
+       * 启动阶段因为一次权限查询或 entries() 抖动就锁死整个面板。
+       */
+      let restored = null;
+      try { restored = await idbGetFast('dir', 3000); } catch (e) { restored = null; }
+      if (!restored) {
+        try {
+          restored = await Promise.race([
+            idbGet('dir'),
+            new Promise((resolve) => setTimeout(() => resolve(null), 3000)),
+          ]);
+        } catch (e) { restored = null; }
       }
+      if (!restored) {
+        this.perm = 'no-handle';
+        /*
+         * IndexedDB 在启动瞬间不可用并不代表用户想换目录。稍后再取一次；
+         * 取到后解除绑定门禁，避免用户被迫重新选择文件夹。
+         */
+        if (this._restoreTimer) clearTimeout(this._restoreTimer);
+        this._restoreTimer = setTimeout(async () => {
+          this._restoreTimer = 0;
+          if (this.handle) return;
+          try {
+            const h = await idbGet('dir');
+            if (!h || this.handle) return;
+            this.attachHandle(h, 'granted');
+            this._trusted = true;
+            this.perm = 'granted';
+            this.permDenied = false;
+            this._accessProven.add(h);
+            try { UI.applyBindingGate(false); UI.updateDirLabel(); UI.refresh(); } catch (e) {  }
+            try { await this.loadDownloadLogs(); } catch (e) {  }
+            try { await this.ensureLoaded(); } catch (e) {  }
+          } catch (e) {  }
+        }, 5000);
+        return;
+      }
+      this.attachHandle(restored, 'granted');
+      this._trusted = true;
+      this.perm = 'granted';
+      this.permDenied = false;
+      this.verifiedAt = 0;
+      this._accessProven.add(restored);
+      // 后台做一次软校验；不要阻塞 UI，也不要在 transient 错误上重新锁门。
+      setTimeout(() => {
+        if (this.handle !== restored) return;
+        this.verifyAccessSoon(restored).catch(() => {});
+      }, 1200);
+      try { await timeoutStep(this.loadDownloadLogs(), 8000, '读取下载记录'); } catch (e) {  }
     },
 
     async queryPerm() {
@@ -2829,21 +2921,35 @@
 
     async validateBinding() {
       if (!this.handle) { this.perm = 'no-handle'; return false; }
-      const proven = this._accessProven.has(this.handle);
+      const trusted = this._trusted || this._accessProven.has(this.handle);
       const q = await this.queryPermissionSafe(this.handle, 2000);
-      if (q.state === 'denied') { this.perm = 'denied'; return false; }
-      if (q.state === 'prompt') { this.perm = 'prompt'; return false; }
-      if (q.state === 'unknown' && !proven) {
+      if (q.state === 'denied') { this.perm = 'denied'; this.permDenied = true; return false; }
+      if (q.state === 'prompt' || q.state === 'unknown') {
+        /*
+         * queryPermission 在部分 Chromium / 用户脚本沙箱中会稳定返回
+         * prompt/unknown，即使 handle 实际仍可写；不要据此立刻要求重新
+         * 授权。可信绑定先放行，让真实下载决定；只有真实写入失败才降级。
+         */
+        if (trusted) {
+          if (this.perm !== 'granted') this.perm = 'granted';
+          this.permDenied = false;
+          this.verifyNote = q.state === 'prompt'
+            ? '权限查询返回 prompt；保留已绑定句柄，下载时再验证'
+            : '';
+          return true;
+        }
         const probe = await this.probeAccess(this.handle, { stepTimeout: 2500 });
         this.lastProbe = probe;
         if (!probe.ok) {
-          this.perm = 'unknown';
+          this.perm = probe.permission ? 'prompt' : 'unknown';
+          this.permDenied = !!probe.permission;
           this.verifyNote = probe.step + '：' + probe.error;
           return false;
         }
         this._accessProven.add(this.handle);
       }
       this.perm = 'granted';
+      this.permDenied = false;
       if (typeof this.handle.entries !== 'function') return true;
       try {
         await timeoutStep((async () => {
@@ -2851,9 +2957,13 @@
         })(), 2500, '读取文件夹');
         return true;
       } catch (e) {
-        this._accessProven.delete(this.handle);
-        this.perm = 'invalid';
-        return false;
+        /*
+         * entries() 在某些目录/同步盘上会短暂失败；这不能证明句柄失效。
+         * 保留绑定，记录诊断；真正写入失败时再由 ensurePerm 处理。
+         */
+        this.verifyNote = '目录枚举暂不可用：' + ((e && e.message) || e);
+        try { LOG.info(this.verifyNote); } catch (err) {  }
+        return true;
       }
     },
 
@@ -2960,6 +3070,7 @@
         this.lastProbe = report;
         if (report.ok) {
           this._accessProven.add(h);
+          this._trusted = true;
           this.perm = 'granted';
           this.permDenied = false;
           this.verifyNote = '';
@@ -2970,12 +3081,23 @@
           return report;
         }
         if (report.permission) {
-          this._accessProven.delete(h);
-          this.perm = 'prompt';
-          this.permDenied = true;
+          /*
+           * 探测失败且被浏览器判定为权限错误：不要立刻清空绑定。保留句柄，
+           * 让下一次真实写入/用户手势去申请权限；否则一次短暂失败就会让
+           * 用户以为绑定失效。
+           */
           this.verifyNote = report.step + '：' + report.error;
-          this.markBindStage('needs-authorization', this.verifyNote);
-          try { toast('文件夹已保存，但浏览器尚未授予写入权限：请在设置页点击“授权写入”', 'warn'); } catch (e) {  }
+          this._accessProven.delete(h);
+          if (!this._trusted) {
+            this.perm = 'prompt';
+            this.permDenied = true;
+            this.markBindStage('needs-authorization', this.verifyNote);
+            try { toast('文件夹可能暂时不可写：请在设置页点击“检测读写”重新授权', 'warn'); } catch (e) {  }
+          } else {
+            this.permDenied = false;
+            this.markBindStage('verify-warning', this.verifyNote);
+            try { LOG.info('目录权限暂时不可用，保留绑定等待下次写入验证：' + this.verifyNote); } catch (e) {  }
+          }
           try { UI.syncFolderAttention(); } catch (e) {  }
         } else {
           this.verifyNote = report.step + '：' + report.error;
@@ -2996,6 +3118,8 @@
     attachHandle(h, perm) {
       this.handle = h;
       this.perm = perm || 'granted';
+      this._trusted = this.perm === 'granted';
+      this._permissionTried = false;
       this.permDenied = this.perm !== 'granted';
       this.supported = true;
       this._rootEntries = null;
@@ -3023,6 +3147,7 @@
             this.lastProbe = probe;
             if (probe.ok) {
               this._accessProven.add(this.handle);
+              this._trusted = true;
               this.perm = 'granted';
               this.permDenied = false;
               this.markBindStage('ready');
@@ -3039,6 +3164,7 @@
           );
           if (p === 'granted') {
             this._accessProven.add(this.handle);
+            this._trusted = true;
             const probe = await this.probeAccess(this.handle, { stepTimeout: 3000 });
             this.lastProbe = probe;
             if (!probe.ok) {
@@ -3152,6 +3278,13 @@
       }
 
       this.attachHandle(h, initialPerm);
+      /*
+       * showDirectoryPicker({mode:'readwrite'}) 返回即代表用户已同意读写。
+       * 后续权限查询/探测只作诊断，不把刚选好的目录降级成 prompt。
+       */
+      this._trusted = true;
+      this.perm = 'granted';
+      this.permDenied = false;
       this.lastProbe = probe;
       if (probe.ok) {
         /* 权限 API 可能返回 prompt，但真实读写已经通过 —— 以探测结果为准。 */
@@ -3395,7 +3528,8 @@
       try {
         for await (const [name, h] of this.handle.entries()) out.push({ name: name, kind: h.kind });
       } catch (e) {
-        this.markBindingInvalid('读取下载位置失败，可能目录已被移动、删除或授权失效。');
+        /* 目录枚举失败不等于绑定失效（同步盘/瞬时占用很常见）。保留缓存。 */
+        try { LOG.info('读取下载位置暂不可用，保留现有绑定：' + ((e && e.message) || e)); } catch (err) {  }
       }
       this._rootEntries = out;
       return out;
@@ -3426,6 +3560,26 @@
       await this.rootNames();
       let head = parts[0];
       if (uid) {
+        /*
+         * 若用户目录命名规则含 {download_date}，把旧日期目录安全改成最近一次
+         * 下载日期。只处理“去掉日期后结构完全相同”的目录，避免误改其他模板。
+         */
+        if (/\{download_date(?:_yy)?\}/.test(String(cfg.archiveNameFmt || ''))) {
+          const desired = archiveDirName(uid, nickname, now());
+          const existing = this.resolveUserDirName(uid, head, nickname);
+          const stripDate = (s) => String(s || '')
+            .replace(/\s*\(@[^)]*\)/g, '')
+            .replace(/\s*@?\d{2,4}[.\-]\d{1,2}[.\-]\d{1,2}/g, '');
+          if (existing && existing !== desired && stripDate(existing) === stripDate(desired)) {
+            const renamed = await this.renameUserDir(existing, desired);
+            if (renamed) {
+              head = desired;
+              parts[0] = head;
+            } else {
+              head = existing;
+            }
+          }
+        }
         const existing = this.resolveUserDirName(uid, head, nickname);
         if (existing && existing !== head) {
           const stripDate = (s) => String(s || '').replace(/\(@[^)]*\)/g, '');
@@ -3452,6 +3606,66 @@
         d = await d.getDirectoryHandle(part, { create: true });
       }
       return d;
+    },
+
+    async copyDirContents(src, dst) {
+      let count = 0;
+      for await (const [name, h] of src.entries()) {
+        if (h.kind === 'file') {
+          const file = await h.getFile();
+          const fh = await dst.getFileHandle(name, { create: true });
+          const w = await fh.createWritable();
+          try { await w.write(file); } finally { await w.close(); }
+        } else {
+          const child = await dst.getDirectoryHandle(name, { create: true });
+          await this.copyDirContents(h, child);
+        }
+        count++;
+        if (count % 40 === 0) {
+          try { LOG.sys('正在更新下载日期目录：已复制 ' + count + ' 项'); } catch (e) {  }
+        }
+      }
+    },
+
+    async renameUserDir(oldName, newName) {
+      if (!this.handle || !oldName || !newName || oldName === newName) return false;
+      const key = oldName + '\u0001' + newName;
+      if (this._dirRename && this._dirRename.has(key)) return this._dirRename.get(key);
+      if (!this._dirRename) this._dirRename = new Map();
+      const task = (async () => {
+        try {
+          const oldDir = await this.handle.getDirectoryHandle(oldName);
+          /*
+           * Chromium/Edge 在部分版本支持 FileSystemHandle.move()；优先原生
+           * 重命名，不复制大目录。失败再退回逐项复制。
+           */
+          if (typeof oldDir.move === 'function') {
+            try {
+              await oldDir.move(newName);
+              this._rootEntries = null;
+              this._logsLoaded = false;
+              this._allLogsLoaded = false;
+              LOG.sys('已更新下载日期目录：' + oldName + ' → ' + newName);
+              return true;
+            } catch (e) {
+              LOG.info('目录原生重命名不可用，准备逐项复制：' + ((e && e.message) || e));
+            }
+          }
+          const target = await this.handle.getDirectoryHandle(newName, { create: true });
+          await this.copyDirContents(oldDir, target);
+          await this.handle.removeEntry(oldName, { recursive: true });
+          this._rootEntries = null;
+          this._logsLoaded = false;
+          this._allLogsLoaded = false;
+          LOG.sys('已更新下载日期目录：' + oldName + ' → ' + newName);
+          return true;
+        } catch (e) {
+          LOG.err('更新下载日期目录失败（保留原目录）：' + ((e && e.message) || e));
+          return false;
+        }
+      })();
+      this._dirRename.set(key, task);
+      try { return await task; } finally { this._dirRename.delete(key); }
     },
 
     async fileNames(dirHandle, key) {
@@ -3513,9 +3727,15 @@
 
     async readText(name) {
       if (!this.handle) return '';
-      const fh = await this.handle.getFileHandle(name);
-      const f = await fh.getFile();
-      return f.text();
+      try {
+        const fh = await this.handle.getFileHandle(name);
+        const f = await fh.getFile();
+        return await f.text();
+      } catch (e) {
+        /* 状态文件首次创建时不存在是正常情况；不要把 NotFound 抛给原子写。 */
+        if (e && (e.name === 'NotFoundError' || /not found/i.test(String(e.message || '')))) return '';
+        throw e;
+      }
     },
 
     /*
@@ -3648,8 +3868,8 @@
       try {
         await this.write(this.handle, name, text);
       } catch (e) {
-        const valid = await this.validateBinding();
-        if (!valid) this.markBindingInvalid('写入下载位置失败，目录或读写授权已失效。');
+        /* 一次写入失败（同步盘占用、瞬时权限）不要立刻判死绑定。 */
+        try { LOG.err('写入下载位置失败（保留目录绑定）：' + ((e && e.message) || e)); } catch (err) {  }
         throw e;
       }
     },
@@ -4070,6 +4290,13 @@
    */
   function chargingSkipOf(meta, isCover, cardMark) {
     if (!cfg.skipCharging || isCover) return false;
+    /*
+     * 智能处理：接口明确返回“已解锁/已充电可播放”时一律正常下载；
+     * 只有“标记为充电 + 实际拿不到内容”的未解锁条目才丢弃。
+     */
+    const unlocked = !!(meta && (meta.chargingOk === true || meta.unlocked === true
+      || meta.is_upower_play === true || meta.chargePaid === true));
+    if (unlocked) return false;
     const marked = !!((meta && meta.charging) || cardMark);
     if (!marked) return false;
     const hasContent = !!(meta && meta.pics && meta.pics.length);
@@ -4441,6 +4668,24 @@
       if (ts) return ts;
     }
     return 0;
+  }
+
+  function textFromCard(card) {
+    if (!card || !card.querySelector) return '';
+    const sels = [
+      '.bili-dyn-content__text', '.dyn-card-opus__summary', '.dyn-card-opus__title',
+      '.bili-dyn-content', '.opus-card__text', '.opus-card__title',
+      '[class*="dyn-content"] [class*="text"]', '[class*="desc"]', '[class*="summary"]',
+    ];
+    for (let i = 0; i < sels.length; i++) {
+      let n = null;
+      try { n = card.querySelector(sels[i]); } catch (e) { n = null; }
+      if (!n) continue;
+      const raw = String(n.getAttribute('title') || n.textContent || '')
+        .replace(/\s+/g, ' ').trim();
+      if (raw) return raw.slice(0, 2000);
+    }
+    return '';
   }
 
   function metaFromCard(card) {
@@ -4901,7 +5146,9 @@
    */
   async function savePostText(dirHandle, meta, dlTs, used, dirNames, dirKey, job) {
     const text = String((meta && meta.text) || '').trim();
-    if (!(cfg.saveText || (job && job.forceSaveText)) || !text) return false;
+    const hasPics = !!(meta && meta.pics && meta.pics.length);
+    /* 纯文字动态即使关闭“保存动态文字”也必须保存文字。 */
+    if (!(cfg.saveText || (job && job.forceSaveText) || !hasPics) || !text) return false;
     const total = Math.max(1, (meta.pics && meta.pics.length) || 1);
     const vars = buildVars(meta, 0, total, dlTs, { needText: true });
     const isArticle = /^cv\d+$/i.test(String(meta.id || ''));
@@ -4946,7 +5193,14 @@
   let folderBindingPromptBusy = false;
 
   function folderBindingReady() {
-    return !!(FS.handle && FS.perm === 'granted');
+    /*
+     * 有句柄且没有被浏览器明确拒绝/删除，就视为已绑定。queryPermission 的
+     * prompt/unknown 很常见（尤其用户脚本沙箱），不应反复逼用户重新选择。
+     * 实际写不进去时由 ensurePerm 在下载动作中再申请权限。
+     */
+    if (!FS.handle) return false;
+    if (FS.perm === 'denied' || FS.perm === 'invalid' || FS.perm === 'no-handle') return false;
+    return FS.perm === 'granted' || FS._trusted === true;
   }
 
   async function runFolderBindingWizard(reason /*, first */) {
@@ -5783,8 +6037,39 @@
         try { UI.applyBindingGate(true); } catch (e) {  }
         return 'no-handle';
       }
-      if (FS.perm === 'granted') return 'granted';
-      if (FS.permDenied) return FS.perm;
+      /*
+       * 浏览器不允许脚本无手势静默恢复本地目录权限；这里做最接近“无感”的
+       * 处理：保留上次句柄，首次真正下载时只申请一次写入权限（不是重新选
+       * 目录）。若浏览器仍拒绝，保留可信句柄，下一次用户点击再走这里。
+       */
+      if (FS._trusted && !FS._permissionTried && now() - (FS._lastGestureAt || 0) < 10000) {
+        FS._permissionTried = true;
+        try {
+          const q = await FS.queryPermissionSafe(FS.handle, 1200);
+          if (q.state === 'prompt' || q.state === 'unknown') {
+            const p = await FS.requestPerm();
+            if (p === 'granted') {
+              FS.perm = 'granted';
+              FS.permDenied = false;
+              return 'granted';
+            }
+            FS._permissionTried = false;
+          }
+        } catch (e) {  }
+        /* 申请失败不让此前可用的绑定立刻失效。 */
+        FS._trusted = true;
+        FS.perm = 'granted';
+        FS.permDenied = false;
+        try { UI.applyBindingGate(false); UI.updateDirLabel(); } catch (e) {  }
+        return 'granted';
+      }
+      if (FS.perm === 'granted' || FS._trusted) {
+        /* 可信绑定不因一次查询失败反复要求授权；真写入失败会走下面分支。 */
+        if (FS.perm !== 'granted') FS.perm = 'granted';
+        FS.permDenied = false;
+        return 'granted';
+      }
+      if (FS.perm === 'denied') return 'denied';
       const p = await FS.requestPerm();
       FS.perm = p;
       if (p !== 'granted') {
@@ -6895,34 +7180,8 @@
     },
 
     discardUnsavedTextJobs(group) {
-      if (!group || cfg.saveText === true) return 0;
-      const drop = group.queue.slice(group.head).filter((job) =>
-        job && job.type === 'img'
-        && (!Array.isArray(job.meta && job.meta.pics) || job.meta.pics.length === 0)
-        && String((job.meta && job.meta.text) || '').trim());
-      if (!drop.length) return 0;
-      const keys = new Set(drop.map((job) => job.uid + '|' + job.meta.id));
-      group.queue = group.queue.filter((job, index) =>
-        index < group.head || !drop.includes(job));
-      group.head = Math.min(group.head, group.queue.length);
-      keys.forEach((key) => {
-        const task = this.taskMap.get(key);
-        group.keys.delete(key);
-        this.queueKeys.delete(key);
-        if (task && task.job) this.dedupeKeys.delete(dedupeKeyOf(task.job));
-        if (task) {
-          task.removed = true;
-          this.unindexTask(task);
-          this.windowDrop(key);
-          this.taskMap.delete(key);
-        }
-      });
-      this.tasks = this.tasks.filter((task) => !task || !keys.has(task.key));
-      group.membershipRevision++;
-      this.bumpQueue();
-      UI.renderQueue(true);
-      UI.refresh();
-      return keys.size;
+      /* 纯文字动态永远保留；关闭“保存动态文字”只影响有图动态的配文。 */
+      return 0;
     },
 
     async _startGroupOnce(group, opts) {
@@ -7390,12 +7649,13 @@
           this.chargeSkip++;
           this.setTaskStatus(task, 'skip');
           this.windowDone(job);
-          this.noteTaskError(task, '充电专属且未充电（已开启「自动跳过充电动态和视频」）');
-          LOG.sys('跳过充电专属动态（未充电 / 无权限）：' + id);
+          this.noteTaskError(task, '充电专属且未解锁（已开启「智能处理充电专属内容」）');
+          LOG.sys('智能跳过未解锁充电动态（未充电 / 无权限）：' + id);
           UI.renderQueue(true);
         };
         if (chargingHit()) { skipCharging(meta.id); return; }
-        if (!meta.pics || !meta.pics.length || (!isCover && !meta.ts)) {
+        const pureTextCard = !!(job.noImages && String(meta.text || '').trim());
+        if ((!meta.pics || !meta.pics.length || (!isCover && !meta.ts)) && !pureTextCard) {
           const full = await resolveMeta(job);
           if (full) meta = Object.assign({}, meta, full, { id: meta.id, uid: uid || full.uid });
         }
@@ -7418,7 +7678,7 @@
           if (PAGE.name) meta.name = PAGE.name;
         }
         if (chargingHit()) { skipCharging(meta.id); return; }
-        if (cfg.skipCharging && !isCover && chargingMark()) LOG.sys('充电专属动态，但已充电（有权限）：照常下载 ' + meta.id);
+        if (cfg.skipCharging && !isCover && chargingMark()) LOG.sys('充电专属动态已解锁（有权限）：照常下载 ' + meta.id);
         const articleId = /^cv\d+$/i.test(String(meta.id || '')) ? String(meta.id) : '';
         if (articleId) {
           if (!meta.contentHtml) {
@@ -7506,7 +7766,7 @@
         const used = new Set();
 
         let textSaved = false;
-        if ((cfg.saveText || job.forceSaveText) && !isCover && String(meta.text || '').trim()) {
+        if (!isCover && String(meta.text || '').trim()) {
           try { textSaved = await savePostText(dirHandle, meta, dlTs, used, dirNames, dirKey, job); }
           catch (e) { LOG.err('文字保存失败：' + ((e && e.message) || e)); }
         }
@@ -8986,7 +9246,7 @@
     if (!bvid) throw new Error('任务缺少 bvid');
     const info = await videoInfo(bvid);
     if (cfg.skipCharging && info.charging && !info.chargingOk) {
-      LOG.sys('充电专属视频（未充电 / 无权限），已按「自动跳过充电动态和视频」跳过：' + bvid);
+      LOG.sys('充电专属视频（未充电 / 无权限），已按「智能处理充电专属内容」跳过：' + bvid);
       task.total = 0;
       task.done = 0;
       return { ok: true, files: [], skipped: true, qn: 0, reason: '充电专属且未充电' };
@@ -9053,7 +9313,7 @@
     } catch (e) {
       const msg = (e && e.message) || String(e);
       if (cfg.skipCharging && /(-10403|充电|upower)/i.test(msg)) {
-        LOG.sys('充电专属视频（未充电 / 无权限），已按「自动跳过充电动态和视频」跳过：' + bvid);
+        LOG.sys('充电专属视频（未充电 / 无权限），已按「智能处理充电专属内容」跳过：' + bvid);
         task.total = 0;
         task.done = 0;
         return { ok: true, files: [], skipped: true, qn: 0, reason: '充电专属且未充电' };
@@ -10245,6 +10505,17 @@
     return m ? m[1] : '';
   }
 
+  function canonicalDynamicCard(card) {
+    if (!card || PAGE.kind !== 'dynamic') return card;
+    if (card.classList && card.classList.contains('bili-dyn-item')) return card;
+    /* .bili-dyn-list__item 只是外层占位，真正的卡片是里面的 .bili-dyn-item。 */
+    try {
+      const inner = card.querySelector && card.querySelector('.bili-dyn-item');
+      if (inner) return inner;
+    } catch (e) {  }
+    return card;
+  }
+
   function findCard(a, kind) {
     const cls = cardSelectorOf(kind);
     const near = a.closest(cls);
@@ -10265,7 +10536,7 @@
       if (ids.size === 1) best = node;
       else if (ids.size > 1) break;
     }
-    return best === a ? (a.closest('div') || a) : best;
+    return canonicalDynamicCard(best === a ? (a.closest('div') || a) : best);
   }
 
   function coverHost(card) {
@@ -10295,7 +10566,7 @@
     return {
       id: id, card: card, uid: uid || PAGE.uid || '',
       kind: kind || (String(id).indexOf('VC-') === 0 ? 'video' : 'opus'),
-      badge: null, box: null, count: null, host: null,
+      badge: null, box: null, count: null, host: null, opusCheck: null, _clickTarget: null,
     };
   }
 
@@ -10340,6 +10611,248 @@
     }
   }
 
+  function isForwardedDynamic(card) {
+    if (!card || !card.querySelector) return false;
+    try {
+      return !!card.querySelector(
+        '.bili-dyn-card-forward, .bili-dyn-forward, .bili-dyn-item__forward, '
+        + '[class*="dyn-card-forward"], [class*="forward-card"], '
+        + '[class*="repost-card"], [class*="repost"]'
+      );
+    } catch (e) { return false; }
+  }
+
+  /*
+   * 新版动态卡片的 id 不一定在 <a href> 上，优先读取 B 站自己写的
+   * data-* 字段，再退回链接。这样即使卡片结构调整，快速按钮仍能显示。
+   */
+  function dynamicCardId(card) {
+    if (!card) return '';
+    const existing = String(card.getAttribute('data-bd-card') || '');
+    if (existing) return existing;
+    const attrs = ['data-dyn-id', 'data-dynamic-id', 'data-id', 'data-opus-id', 'data-oid'];
+    for (let i = 0; i < attrs.length; i++) {
+      const raw = String(card.getAttribute(attrs[i]) || '').trim();
+      if (!raw) continue;
+      if (/^BV[0-9A-Za-z]+$/.test(raw)) return 'VC-' + raw;
+      if (/^\d+$/.test(raw)) return raw;
+    }
+    /* 有些版本把 dyn id 放在卡片内部的内容节点上。 */
+    for (let i = 0; i < attrs.length; i++) {
+      let node = null;
+      try { node = card.querySelector('[' + attrs[i] + ']'); } catch (e) { node = null; }
+      if (!node) continue;
+      const raw = String(node.getAttribute(attrs[i]) || '').trim();
+      if (/^BV[0-9A-Za-z]+$/.test(raw)) return 'VC-' + raw;
+      if (/^\d+$/.test(raw)) return raw;
+    }
+    /* 新版图文动态卡片经常没有 <a>，真实链接放在 data-url 上。 */
+    const dataUrls = card.querySelectorAll('[data-url*="/opus/"], [data-url*="/video/BV"], [data-url*="/read/cv"]');
+    for (let i = 0; i < dataUrls.length; i++) {
+      const href = dataUrls[i].getAttribute('data-url') || '';
+      const kind = kindOfHref(href);
+      if (!kind) continue;
+      const id = extractIdFromHref(href, kind);
+      if (id) return id;
+    }
+    const links = card.querySelectorAll('a[href*="/opus/"], a[href*="/video/BV"], a[href*="/read/cv"]');
+    for (let i = 0; i < links.length; i++) {
+      const href = links[i].getAttribute('href') || '';
+      const kind = kindOfHref(href);
+      if (!kind) continue;
+      const id = extractIdFromHref(href, kind);
+      if (id) return id;
+    }
+    return '';
+  }
+
+  function removeQuickButton(card) {
+    if (!card) return;
+    const btn = card.__bdQuickBtn;
+    if (btn) {
+      try { btn.remove(); } catch (e) {  }
+    }
+    card.__bdQuickBtn = null;
+  }
+
+  function quickButtonAllowed(card) {
+    if (!card || !card.isConnected) return false;
+    if (PAGE.kind !== 'dynamic' && PAGE.kind !== 'opusDetail') return false;
+    if (isForwardedDynamic(card)) return false;
+    return true;
+  }
+
+  function clearQuickHosts() {
+    document.querySelectorAll('.bd-quick-dl').forEach((btn) => {
+      try { btn.remove(); } catch (e) {  }
+    });
+    document.querySelectorAll('[data-bd-card]').forEach((card) => {
+      card.__bdQuickBtn = null;
+    });
+    /* 清理旧版本遗留的 portal。 */
+    const layer = document.getElementById('bd-quick-overlay');
+    if (layer) {
+      try { layer.remove(); } catch (e) {  }
+    }
+    document.querySelectorAll('.bd-quick-host').forEach((host) => {
+      try { host.remove(); } catch (e) {  }
+    });
+  }
+
+  /*
+   * 和 upload/opus 页面的绿框/对勾一样，按钮直接放入卡片自己的
+   * 媒体 host 中，用绝对定位贴右下角，不创建全屏 overlay。
+   */
+  function ensureQuickButton(card, id) {
+    if (!quickButtonAllowed(card)) { removeQuickButton(card); return null; }
+    /* 动态页固定到卡片右下角（点赞按钮右侧）；图文详情页仍贴在正文区域。 */
+    const host = PAGE.kind === 'dynamic' ? card : (coverHost(card) || card);
+    ensurePositioned(host);
+    let btn = card.__bdQuickBtn;
+    if (!btn || !btn.isConnected || btn.parentNode !== host) {
+      removeQuickButton(card);
+      btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'bd-quick-dl';
+      btn.setAttribute('data-bd-ui', '1');
+      btn.title = '快速下载此条动态';
+      btn.textContent = '⬇';
+      btn.addEventListener('click', (ev) => {
+        if (ev) { ev.preventDefault(); ev.stopPropagation(); }
+        quickDownloadCard(card, btn.__bdId || dynamicCardId(card));
+      });
+      host.appendChild(btn);
+      card.__bdQuickBtn = btn;
+    }
+    btn.__bdCard = card;
+    btn.__bdId = String(id || '');
+    const size = clamp(parseInt(cfg.dynamicQuickSize, 10) || DEFAULTS.dynamicQuickSize, 20, 60);
+    btn.style.cssText = [
+      'position:absolute', 'right:8px', 'bottom:8px', 'z-index:30',
+      'width:' + size + 'px', 'height:' + size + 'px', 'border-radius:50%',
+      'border:2px solid rgba(255,255,255,.94)',
+      'background:var(--bd-theme,#FB7299)', 'color:var(--bd-theme-contrast,#fff)',
+      'display:flex', 'align-items:center', 'justify-content:center',
+      'font-size:' + Math.max(12, Math.round(size * 0.52)) + 'px',
+      'font-weight:900', 'line-height:1', 'cursor:pointer',
+      'padding:0', 'margin:0', 'box-shadow:none',
+    ].join(';');
+    return btn;
+  }
+
+  function quickDownloadCard(card, id) {
+    if (!card) return;
+    id = String(id || dynamicCardId(card) || '');
+    if (!id) {
+      toast('未能识别该动态，无法快速下载', 'warn');
+      return;
+    }
+    if (isForwardedDynamic(card)) {
+      toast('转发的动态暂不支持快速下载', 'warn');
+      return;
+    }
+    /*
+     * 快速下载复用“点击立即下载”的实体逻辑，但绝不修改 cfg.selectMode。
+     * VC-* 强制按视频处理；图文/纯文字走 runCardNow 的详情兜底。
+     */
+    runCardNow(card, id, { force: true });
+  }
+
+  function syncQuickButton(mk) {
+    const card = mk && mk.card;
+    if (!card || !quickButtonAllowed(card)) {
+      if (card) removeQuickButton(card);
+      return;
+    }
+    ensureQuickButton(card, mk.id);
+  }
+
+  function syncOpusDetailCheck(mk, done) {
+    const card = mk && mk.card;
+    if (!card || PAGE.kind !== 'opusDetail' || !done) {
+      removeMark(mk, 'opusCheck');
+      return;
+    }
+    if (!mk.opusCheck || !mk.opusCheck.isConnected || mk.opusCheck.parentNode !== card) {
+      removeMark(mk, 'opusCheck');
+      const host = document.createElement('div');
+      host.className = 'bd-opus-check-host';
+      host.setAttribute('data-bd-ui', '1');
+      host.title = '本条动态已有下载记录';
+      host.style.cssText = [
+        'position:absolute', 'left:10px', 'bottom:10px',
+        'z-index:2147483000', 'width:30px', 'height:30px',
+        'display:block', 'pointer-events:none', 'margin:0', 'padding:0',
+      ].join(';');
+      let shadow = null;
+      try { shadow = host.attachShadow({ mode: 'open' }); } catch (e) { shadow = null; }
+      const mark = document.createElement('div');
+      mark.textContent = '✓';
+      mark.title = '已下载';
+      mark.style.cssText = [
+        'box-sizing:border-box', 'width:100%', 'height:100%', 'border-radius:50%',
+        'display:flex', 'align-items:center', 'justify-content:center',
+        'background:#22c55e', 'color:#fff', 'font:900 18px/1 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif',
+        'border:2px solid rgba(255,255,255,.94)',
+      ].join(';');
+      if (shadow) shadow.appendChild(mark); else host.appendChild(mark);
+      card.appendChild(host);
+      mk.opusCheck = host;
+    }
+    ensurePositioned(card);
+  }
+
+  function scanDynamicQuick(root) {
+    if (PAGE.kind !== 'dynamic') return;
+    const scope = root && root.querySelectorAll ? root : document;
+    const cards = [];
+    if (scope.matches && scope.matches('.bili-dyn-item, .bili-dyn-list__item')) cards.push(scope);
+    try {
+      scope.querySelectorAll('.bili-dyn-item, .bili-dyn-list__item').forEach((c) => {
+        if (cards.indexOf(c) < 0) cards.push(c);
+      });
+    } catch (e) {  }
+    for (let i = 0; i < cards.length; i++) {
+      const card = cards[i];
+      if (!card || !card.isConnected) continue;
+      if (isForwardedDynamic(card)) { removeQuickButton(card); continue; }
+      const id = dynamicCardId(card);
+      const mk = cardMark.get(card);
+      if (!id) {
+        /* id 暂未出现在 DOM 上也先展示按钮，点击时再解析。 */
+        ensureQuickButton(card, '');
+        continue;
+      }
+      if (!mk || mk.id !== id) {
+        if (mk) cleanupCard(mk);
+        applyCard(card, id, kindOfCardId(id), uidForCard(card));
+      } else {
+        mk.kind = mk.kind || kindOfCardId(id);
+        syncMarks(mk);
+      }
+    }
+  }
+
+  let dynamicQuickTimer = 0;
+  function scheduleDynamicQuickScan() {
+    if (PAGE.kind !== 'dynamic') return;
+    if (dynamicQuickTimer) return;
+    dynamicQuickTimer = setTimeout(() => {
+      dynamicQuickTimer = 0;
+      try { scanDynamicQuick(document); } catch (e) {  }
+    }, 180);
+  }
+
+  function clickableAreaOf(mk, host) {
+    const card = mk && mk.card;
+    if (PAGE.kind === 'dynamic' && card && card.querySelector) {
+      /* 动态图文卡片的可点击媒体区在 .dyn-card-opus，而不是整条动态。 */
+      const opus = card.querySelector('.dyn-card-opus, .bili-dyn-content__orig__major, .bili-dyn-content');
+      if (opus) return opus;
+    }
+    return host || card;
+  }
+
   function syncMarks(mk) {
     const card = mk.card;
     if (!card || !card.isConnected) return;
@@ -10364,7 +10877,7 @@
     }
 
     const videoCheckAllowed = !isVideoCard || (cfg.selectMode === 'select' && videoContentMode());
-    if (done && cfg.checkBadge && videoCheckAllowed) {
+    if (done && cfg.checkBadge && videoCheckAllowed && PAGE.kind !== 'dynamic') {
       if (!mk.badge || !mk.badge.isConnected) {
         mk.badge = el('div', { class: 'bd-badge', title: '已下载过', text: '✓', 'data-bd-ui': '1' });
         host.appendChild(mk.badge);
@@ -10398,12 +10911,32 @@
       if (!selEntry.job) selEntry.job = snapshotSelectedJob(card, mk.id);
     }
     card.classList.toggle('bd-on', !!selEntry);
+    /*
+     * 点击模式的蓝色边框只画在实际可点击的媒体区域（封面/正文），
+     * 不画整张卡片外面的作者行和操作栏。
+     */
+    const clickTarget = clickableAreaOf(mk, host);
+    if (mk._clickTarget && mk._clickTarget !== clickTarget) {
+      try { mk._clickTarget.classList.remove('bd-clickable'); } catch (e) {  }
+    }
+    mk._clickTarget = clickTarget;
+    const clickableNow = cfg.selectMode === 'click'
+      && !!cardActionOf(kindOfCardId(mk.id));
+    clickTarget.classList.toggle('bd-clickable', clickableNow);
+    syncOpusDetailCheck(mk, done);
+    syncQuickButton(mk);
   }
 
   function cleanupCard(mk) {
     removeMark(mk, 'badge');
     removeMark(mk, 'count');
     removeMark(mk, 'box');
+    removeQuickButton(mk.card);
+    removeMark(mk, 'opusCheck');
+    if (mk._clickTarget) {
+      try { mk._clickTarget.classList.remove('bd-clickable'); } catch (e) {  }
+      mk._clickTarget = null;
+    }
     if (mk.host) {
       mk.host.classList.remove('bd-ring');
       mk.host.style.removeProperty('--bd-ring-w');
@@ -10710,6 +11243,7 @@
 
   function applyCard(cardEl, id, kind, uid) {
     if (!cardEl || !id) return null;
+    cardEl = canonicalDynamicCard(cardEl);
     let mk = cardMark.get(cardEl);
     if (mk && mk.id === id) {
       mk.kind = kind;
@@ -10737,7 +11271,8 @@
     const sels = [
       '.opus-module-content', '[class*="opus-module-content"]',
       '.opus-detail .opus-module-content', '.opus-detail',
-      '.opus-content', '.bili-opus-view',
+      '.opus-content', '.bili-opus-view', '.opus-detail__content',
+      '[class*="opus-detail"]', '.bili-opus-view__content',
     ];
     for (let i = 0; i < sels.length; i++) {
       let node = null;
@@ -10789,6 +11324,8 @@
   function scanRoot(root, seenCards) {
     if (PAGE.kind === 'other') return;
     if (PAGE.kind === 'search') { scanSearchItems(root); return; }
+    if (PAGE.kind === 'opusDetail') { try { ensureOpusDetailCard(); } catch (e) {  } }
+    if (PAGE.kind === 'dynamic') { try { scanDynamicQuick(root); } catch (e) {  } }
     let anchors;
     try { anchors = root.querySelectorAll(pageSelector()); } catch (e) { return; }
     const t0 = performance.now();
@@ -10840,6 +11377,8 @@
   function refreshAllCards() {
     if (PAGE.kind === 'other') return;
     if (PAGE.kind === 'search') { scanSearchItems(document); resolveSearchCards(); return; }
+    if (PAGE.kind === 'opusDetail') { try { ensureOpusDetailCard(); } catch (e) {  } }
+    if (PAGE.kind === 'dynamic') { try { scanDynamicQuick(document); } catch (e) {  } }
     const anchors = document.querySelectorAll(pageSelector());
     const syncedCards = new Set();
     for (let i = 0; i < anchors.length; i++) {
@@ -10879,6 +11418,7 @@
       syncMarks(mk);
       bindHover(mk);
     }
+    if (PAGE.kind === 'dynamic') { try { scanDynamicQuick(document); } catch (e) {  } }
   }
 
   function indexCardsById(id) {
@@ -11052,6 +11592,7 @@
         }
       }
       if (roots.length) scheduleScan(roots);
+      if (PAGE.kind === 'dynamic') scheduleDynamicQuickScan();
     });
     try {
       relevanceSelector = pageSelector() + ',.bili-dyn-item';
@@ -11122,10 +11663,17 @@
           const t = card.querySelector('h3, .bili-article-card__title, [class*="article"][class*="title"], [class*="title"]');
           if (t) meta.title = String(t.getAttribute('title') || t.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 200);
         } catch (e) {  }
+      } else {
+        /* 纯文字动态没有图片 anchor 可提取内容，先把卡片正文带上。 */
+        meta.text = textFromCard(card);
       }
     }
     if (!meta.ts) meta.ts = tsOfCard(card);
-    return { uid: uid, name: meta.name || ownerName, card: card, kind: kind, meta: meta };
+    return {
+      uid: uid, name: meta.name || ownerName, card: card, kind: kind, meta: meta,
+      /* 纯文字卡片不需要再请求详情接口；保留文字即可直接落盘。 */
+      noImages: (kind === 'OP' || kind === 'ART') && !collectCardImageUrls(card).length,
+    };
   }
 
   function cardAuthor(card) {
@@ -11243,6 +11791,11 @@
   function imgContentMode() { return contentModeNow() === 'img'; }
   function coverContentMode() { return contentModeNow() === 'cover'; }
   function cardActionOf(kind) {
+    /*
+     * 动态页是混合流：图文卡片即使在视频内容模式下也必须允许点击/勾选，
+     * 否则用户会看到图文卡片完全不可操作。
+     */
+    if (kind === 'opus' && PAGE.kind === 'dynamic' && featOn('img')) return 'img';
     if (kind === 'opus') return (imgContentMode() && featOn('img')) ? 'img' : '';
     if (kind === 'article') return (imgContentMode() && featOn('img')) ? 'img' : '';
     if (kind === 'video') {
@@ -11343,7 +11896,10 @@
   }
 
   function onDocClickCapture(e) {
-    if (cfg.audioKeepAlive && KeepAwake.wanted) KeepAwake.startAudio();
+    try { if (FS) FS._lastGestureAt = now(); } catch (e) {  }
+    /* Picviewer CE+ 的浮动工具栏/大图窗口优先级最高，不能被卡片点击逻辑吞掉。 */
+    if (isPicviewerTarget(e.target)) return;
+    if (cfg.audioKeepAlive) KeepAwake.startAudio();
     if (!folderBindingReady() && cfg.selectMode !== 'off') {
       const t0 = e.target;
       let card0 = null;
@@ -11386,9 +11942,9 @@
     }
   }
 
-  async function runCardNow(card, id) {
+  async function runCardNow(card, id, opts) {
     const isCover = /^(VC|COL)-/.test(String(id));
-    if (isCover && String(id).indexOf('VC-') === 0 && videoContentMode()) {
+    if (isCover && String(id).indexOf('VC-') === 0 && (videoContentMode() || (opts && opts.force))) {
       const vj = videoJobFromCard(card, id);
       if (!vj) { toast('未能识别该视频，无法下载', 'warn'); return; }
       const vkey = vj.uid + '|' + vj.meta.id;
@@ -12416,6 +12972,28 @@
     font-size: 14px; font-weight: 700; border: 2px solid #fff; box-shadow: 0 1px 5px rgba(0, 0, 0, .35); pointer-events: none;
   }
   .bd-host.bd-ring { box-shadow: 0 0 0 var(--bd-ring-w, 3px) rgba(34, 197, 94, .95) !important; }
+  .bd-clickable {
+    outline: 2px solid #3b9dff !important;
+    outline-offset: 2px !important;
+    border-radius: 8px !important;
+  }
+  .bd-host.bd-ring {
+    box-shadow: none !important;
+    outline: var(--bd-ring-w, 3px) solid rgba(34, 197, 94, .95);
+    outline-offset: 0;
+  }
+  /* 本项目 UI 不显示外发光/投影。 */
+  [data-bd-ui], [data-bd-ui] * {
+    box-shadow: none !important;
+    text-shadow: none !important;
+  }
+  .bd-host { box-shadow: none !important; }
+  .bd-badge, .bd-countbox, .bd-check, .bd-quick-host, .bd-quick-host *,
+  .bd-opus-check-host, .bd-opus-check-host * {
+    box-shadow: none !important;
+    text-shadow: none !important;
+  }
+  .bd-quick-host, .bd-quick-host * { filter: none !important; }
   .bd-countbox {
     position: absolute; right: 6px; top: 6px; z-index: 30; padding: 1px 6px; border-radius: 5px;
     background: rgba(86, 130, 176, .62); color: #fff; font-size: 11px; line-height: 16px;
@@ -13693,6 +14271,109 @@
     _pageLockSupported: null,
     _audioLoggedRunning: false,
     _audioWarnAt: 0,
+    _audioTimer: 0,
+    _audioEl: null,
+    _audioUrl: '',
+    _playBtn: null,
+    mediaDest: null,
+    _mediaDestConnected: false,
+    _silentWavUrl() {
+      if (this._audioUrl) return this._audioUrl;
+      try {
+        const rate = 8000, count = rate; // 1s, 8-bit mono
+        const buf = new ArrayBuffer(44 + count);
+        const v = new DataView(buf);
+        const write = (off, s) => { for (let i = 0; i < s.length; i++) v.setUint8(off + i, s.charCodeAt(i)); };
+        write(0, 'RIFF'); v.setUint32(4, 36 + count, true); write(8, 'WAVE');
+        write(12, 'fmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true);
+        v.setUint16(22, 1, true); v.setUint32(24, rate, true); v.setUint32(28, rate, true);
+        v.setUint16(32, 1, true); v.setUint16(34, 8, true);
+        write(36, 'data'); v.setUint32(40, count, true);
+        for (let i = 0; i < count; i++) v.setUint8(44 + i, 128);
+        this._audioUrl = URL.createObjectURL(new Blob([buf], { type: 'audio/wav' }));
+        return this._audioUrl;
+      } catch (e) { return ''; }
+    },
+    _ensureAudioLoop() {
+      if (this._audioEl) return this._audioEl;
+      try {
+        const a = document.createElement('audio');
+        a.setAttribute('data-bd-ui', '1');
+        a.setAttribute('aria-hidden', 'true');
+        a.loop = true;
+        a.preload = 'auto';
+        a.volume = 0.0001;
+        a.src = this._silentWavUrl();
+        a.style.cssText = 'position:fixed;left:-1px;bottom:-1px;width:1px;height:1px;opacity:0;pointer-events:none;';
+        (document.body || document.documentElement).appendChild(a);
+        this._audioEl = a;
+      } catch (e) { this._audioEl = null; }
+      return this._audioEl;
+    },
+    _ensurePlayBtn() {
+      if (this._playBtn && this._playBtn.isConnected) return this._playBtn;
+      try {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.setAttribute('data-bd-ui', '1');
+        btn.setAttribute('aria-hidden', 'true');
+        btn.tabIndex = -1;
+        btn.style.cssText = [
+          'position:fixed', 'left:-100px', 'top:-100px',
+          'width:1px', 'height:1px', 'padding:0', 'margin:0',
+          'border:0', 'opacity:0', 'overflow:hidden',
+          'pointer-events:none', 'z-index:-1',
+        ].join(';');
+        btn.addEventListener('click', () => this._playNow());
+        (document.body || document.documentElement).appendChild(btn);
+        this._playBtn = btn;
+        return btn;
+      } catch (e) { return null; }
+    },
+    _playNow() {
+      try {
+        if (this._audioEl) {
+          const p = this._audioEl.play();
+          if (p && typeof p.catch === 'function') p.catch(() => {});
+        }
+        if (this.actx && this.actx.state !== 'running') {
+          const p = this.actx.resume();
+          if (p && typeof p.catch === 'function') p.catch(() => {});
+        }
+      } catch (e) {  }
+    },
+    _autoPlayClick() {
+      const btn = this._ensurePlayBtn();
+      if (!btn) return;
+      try { btn.click(); } catch (e) {  }
+      /* 播放动作已经同步触发，按钮立即从页面移除，避免用户误触。 */
+      setTimeout(() => {
+        if (this._playBtn !== btn) return;
+        try { btn.remove(); } catch (e) {  }
+        this._playBtn = null;
+      }, 1200);
+    },
+    _connectMediaDest() {
+      if (!this.actx || !this._audioEl || !this.gain) return;
+      try {
+        if (!this.mediaDest && typeof this.actx.createMediaStreamDestination === 'function') {
+          this.mediaDest = this.actx.createMediaStreamDestination();
+        }
+        if (!this.mediaDest) return;
+        if (!this._mediaDestConnected) {
+          this.gain.connect(this.mediaDest);
+          this._mediaDestConnected = true;
+        }
+        const a = this._audioEl;
+        if (a.srcObject !== this.mediaDest.stream) {
+          try { a.removeAttribute('src'); } catch (e) {  }
+          a.srcObject = this.mediaDest.stream;
+          a.loop = false;
+          a.volume = 1;
+          a.muted = false;
+        }
+      } catch (e) {  }
+    },
     ensure() {
       if (this.wanted) return;
       this.wanted = true;
@@ -13767,9 +14448,18 @@
       this._lockRequest = null;
       this.stopAudio();
     },
-    startAudio() {
-      if (!cfg.audioKeepAlive) return Promise.resolve(false);
+    async startAudio() {
+      if (!cfg.audioKeepAlive) return false;
       try {
+        const a = this._ensureAudioLoop();
+        if (a) {
+          try {
+            a.muted = false;
+            a.volume = 0.0001;
+            const p = a.play();
+            if (p && typeof p.catch === 'function') p.catch(() => {});
+          } catch (e) {  }
+        }
         if (!this.actx) {
           const AC = window.AudioContext || window.webkitAudioContext;
           if (!AC) {
@@ -13777,56 +14467,70 @@
               LOG.info('静音保活不可用：当前浏览器没有 AudioContext');
               this._audioWarnAt = now();
             }
-            return Promise.resolve(false);
+            return false;
           }
-          this.actx = new AC();
+          this.actx = new AC({ latencyHint: 'playback' });
           this.osc = this.actx.createOscillator();
           this.gain = this.actx.createGain();
-          this.gain.gain.value = 0.0001;
-          this.osc.frequency.value = 40;
+          this.gain.gain.value = 0.00001;
+          this.osc.frequency.value = 55;
           this.osc.connect(this.gain);
           this.gain.connect(this.actx.destination);
           this.osc.start();
         }
+        this._connectMediaDest();
+        this._autoPlayClick();
         if (this.actx.state === 'running') {
           if (!this._audioLoggedRunning) {
-            LOG.sys('静音保活正在运行：AudioContext 已处于 running 状态');
+            LOG.sys('静音保活正在运行：AudioContext running + 静音音频循环');
             this._audioLoggedRunning = true;
           }
-          return Promise.resolve(true);
+        } else {
+          try { await this.actx.resume(); } catch (e) {  }
+          if (this.actx && this.actx.state === 'running' && !this._audioLoggedRunning) {
+            LOG.sys('静音保活正在运行：AudioContext 已恢复 + 静音音频循环');
+            this._audioLoggedRunning = true;
+          }
         }
-        if (this._resumeRequest) return this._resumeRequest;
-        this._resumeRequest = Promise.resolve(this.actx.resume()).then(() => {
-          const running = this.actx && this.actx.state === 'running';
-          if (running && !this._audioLoggedRunning) {
-            LOG.sys('静音保活正在运行：AudioContext 已恢复为 running 状态');
-            this._audioLoggedRunning = true;
-          }
-          return running;
-        }).catch((e) => {
-          if (!this._audioWarnAt || now() - this._audioWarnAt > 60000) {
-            LOG.info('静音保活暂未生效：浏览器拒绝恢复 AudioContext（' + ((e && e.message) || e) + '）');
-            this._audioWarnAt = now();
-          }
-          return false;
-        }).finally(() => { this._resumeRequest = null; });
-        return this._resumeRequest;
+        if (!this._audioTimer) {
+          this._audioTimer = setInterval(() => {
+            if (!cfg.audioKeepAlive) return;
+            try {
+              if (this.actx && this.actx.state !== 'running') this.actx.resume().catch(() => {});
+              if (this._audioEl) {
+                const p = this._audioEl.play();
+                if (p && typeof p.catch === 'function') p.catch(() => {});
+              }
+            } catch (e) {  }
+          }, 8000);
+        }
+        return !!(this.actx && this.actx.state === 'running') || !!(this._audioEl && !this._audioEl.paused);
       } catch (e) {
         if (!this._audioWarnAt || now() - this._audioWarnAt > 60000) {
           LOG.info('静音保活启动失败：' + ((e && e.message) || e));
           this._audioWarnAt = now();
         }
-        return Promise.resolve(false);
+        return false;
       }
     },
     stopAudio() {
+      if (this._audioTimer) { clearInterval(this._audioTimer); this._audioTimer = 0; }
       try { if (this.osc) this.osc.stop(); } catch (e) {  }
       try { if (this.actx) this.actx.close(); } catch (e) {  }
+      try { if (this._playBtn) { this._playBtn.remove(); } } catch (e) {  }
+      try { if (this._audioEl) { this._audioEl.pause(); this._audioEl.remove(); } } catch (e) {  }
+      try { if (this._audioUrl) URL.revokeObjectURL(this._audioUrl); } catch (e) {  }
+      this._playBtn = null;
+      this.mediaDest = null;
+      this._mediaDestConnected = false;
+      this._audioEl = null;
+      this._audioUrl = '';
       this.osc = null; this.gain = null; this.actx = null;
       this._resumeRequest = null;
       this._audioLoggedRunning = false;
     },
     onVisible() {
+      if (cfg.audioKeepAlive) this.startAudio();
       if (this.wanted && !document.hidden) this.acquire();
     },
   };
@@ -14568,7 +15272,7 @@
     ],
     '运行与诊断': ['keepAwake', 'audioKeepAlive', 'debugLog'],
     '界面与外观': [
-      'queueLauncherSize', 'panelHeight', 'fontScalePercent',
+      'queueLauncherSize', 'dynamicQuickSize', 'panelHeight', 'fontScalePercent',
       'panelOpacity', 'themeColor',
     ],
     '并发控制': [
@@ -14710,7 +15414,7 @@
       R.headSub = el('div', { class: 'bd-head-sub', text: '' });
 
       const tabs = el('div', { class: 'bd-tabs' });
-      const tabDefs = [['main', '下载'], ['board', '开关板'], ['settings', '设置'], ['risk', '反风控'], ['db', '记录']];
+      const tabDefs = [['main', '下载'], ['board', '开关板'], ['settings', '设置'], ['risk', '反风控'], ['db', '关于']];
       R.tabButtons = {};
       for (let i = 0; i < tabDefs.length; i++) {
         const key = tabDefs[i][0], label = tabDefs[i][1];
@@ -14869,10 +15573,10 @@
         pageSection('下载行为', '控制队列确认、文本保存、重名处理和充电内容。'),
         R.downloadModeToggleRow,
         tipSwitch(R.chkRename, '同名文件自动加序号', '关闭后遇到同名文件会询问是覆盖还是跳过。'),
-        tipSwitch(R.chkText, '保存动态文字', '开启后会把动态配文保存为 txt；关闭时纯文字动态无法形成有效下载任务。'),
+        tipSwitch(R.chkText, '保存动态文字', '开启后所有动态都会尝试保存配文；关闭时仍会保存纯文字动态的文字。'),
         R.textMergeRow,
         tipSwitch(R.chkArticleHtml, '图文专栏保存为HTML', '仅对搜索结果专栏页生效：开启后直接保存 HTML 文件；关闭则按图文动态下载图片与文字。'),
-        tipSwitch(R.chkCharge, '跳过充电专属内容', '自动跳过当前账号无权访问的充电动态和视频。'),
+        tipSwitch(R.chkCharge, '智能处理充电专属内容', '已解锁的充电内容正常下载；未充电/未解锁的内容自动跳过，不产生无意义的失败任务。'),
         el('div', { class: 'bd-sep' }),
         pageSection('卡片标记', '控制已经下载过的卡片如何显示。'),
         tipSwitch(R.chkRing, '显示已下载绿色描边', '控制卡片外圈标记。'),
@@ -15002,6 +15706,8 @@
       R.chkPanelAutoH = el('input', { type: 'checkbox' });
       R.queueLauncherSize = el('input', { type: 'range', min: '10', max: '200', step: '1' });
       R.queueLauncherSizeLabel = el('span', { class: 'bd-mini', text: '' });
+      R.dynamicQuickSize = el('input', { type: 'range', min: '20', max: '60', step: '1' });
+      R.dynamicQuickSizeLabel = el('span', { class: 'bd-mini', text: '' });
       R.fontScale = el('input', { type: 'range', min: '70', max: '160', step: '5' });
       R.fontScaleLabel = el('span', { class: 'bd-mini', text: '' });
       R.themeColor = el('input', { type: 'text', maxlength: '7', placeholder: '#FB7299', spellcheck: 'false' });
@@ -15055,6 +15761,8 @@
         pageSection('界面与外观', '控制脚本面板、字体、透明度和主题色。'),
         tipLabel('下载队列悬浮球直径', '同时影响右上角角标尺寸。', [R.queueLauncherSizeLabel]),
         R.queueLauncherSize,
+        tipLabel('动态页快速下载按钮直径', '动态页每张卡片右下角的快速下载按钮；默认 30px。', [R.dynamicQuickSizeLabel]),
+        R.dynamicQuickSize,
         tipSwitch(R.chkPanelAutoH, '主面板高度自适应内容', '面板和队列窗口仍可通过边缘或角落拖动缩放。'),
         tipLabel('全部字体缩放', '统一缩放脚本 UI 中的文字。', [R.fontScaleLabel]),
         R.fontScale,
@@ -15128,24 +15836,56 @@
       collapsePageSections(this.pages.risk);
 
       R.dbStats = el('div');
+      const aboutLogo = el('div', {
+        style: 'width:34px;height:34px;display:flex;align-items:center;justify-content:center;'
+          + 'border-radius:9px;background:#17181B;color:#fff;flex:none;',
+      });
+      try {
+        aboutLogo.innerHTML = '<svg viewBox="0 0 16 16" width="23" height="23" fill="currentColor" aria-hidden="true">'
+          + '<path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82A7.6 7.6 0 0 1 8 3.8c.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.28.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z"/>'
+          + '</svg>';
+      } catch (e) { aboutLogo.textContent = 'GitHub'; }
+      R.aboutHead = el('div', {
+        class: 'bd-about-head',
+        style: 'padding:14px 14px;border:1px solid var(--bd-theme-shadow-soft);border-radius:12px;'
+          + 'background:linear-gradient(135deg,var(--bd-theme-tint),#fff);margin-bottom:12px;',
+      }, [
+        el('a', {
+          href: 'https://github.com/Thursday0130/Bili-ultimate-downloader',
+          target: '_blank', rel: 'noopener noreferrer',
+          style: 'display:flex;align-items:center;gap:11px;text-decoration:none;color:inherit;',
+        }, [
+          aboutLogo,
+          el('div', { style: 'min-width:0;' }, [
+            el('div', { style: 'font-size:14px;font-weight:800;color:#17181B;' }, ['Bili ultimate downloader']),
+            el('div', { style: 'font-size:11px;color:#7D838C;margin-top:2px;' }, ['GitHub · 项目主页 · v' + SCRIPT_VERSION.replace(/^V/, '')]),
+          ]),
+        ]),
+        el('div', { style: 'font-size:11px;color:#7D838C;margin-top:9px;line-height:1.6;' }, [
+          '作者：',
+          el('a', {
+            href: 'mailto:Thursday_0130@outlook.com',
+            style: 'color:var(--bd-theme-dark);text-decoration:none;font-weight:700;',
+          }, ['Thursday_0130@outlook.com']),
+        ]),
+      ]);
       R.btnExportJson = el('button', { class: 'bd-btn wide', text: '导出下载记录 JSON' });
       R.btnImportJson = el('button', { class: 'bd-btn wide', text: '导入下载记录 JSON' });
       R.btnExportFail = el('button', { class: 'bd-btn wide', text: '导出失败清单（含失败原因）' });
       R.btnExportSettings = el('button', { class: 'bd-btn wide', text: '备份全部脚本设置（JSON）' });
       R.btnImportSettings = el('button', { class: 'bd-btn wide', text: '导入全部脚本设置（JSON）' });
-      R.btnPurgeUser = el('button', { class: 'bd-btn wide', text: '删除有关此用户的下载记录' });
       R.fileInput = el('input', { type: 'file', accept: '.json,application/json', style: 'display:none' });
       R.settingsFileInput = el('input', { type: 'file', accept: '.json,application/json', style: 'display:none' });
       R.btnExportJson.onclick = () => UI.exportJson();
       R.btnImportJson.onclick = () => R.fileInput.click();
       R.btnExportFail.onclick = () => UI.exportFailed();
-      R.btnPurgeUser.onclick = () => UI.purgeUserRecords();
       R.btnExportSettings.onclick = () => UI.exportSettings();
       R.btnImportSettings.onclick = () => R.settingsFileInput.click();
       R.fileInput.onchange = () => UI.importJson(R.fileInput.files[0]);
       R.settingsFileInput.onchange = () => UI.importSettings(R.settingsFileInput.files[0]);
 
       mkPage('db', [
+        R.aboutHead,
         R.dbStats,
         el('div', { class: 'bd-sep' }),
         R.btnExportJson,
@@ -15156,8 +15896,6 @@
         el('div', { style: 'height:8px' }),
         R.btnExportFail,
         R.fileInput,
-        el('div', { class: 'bd-sep' }),
-        R.btnPurgeUser,
         el('div', { class: 'bd-sep' }),
         el('div', { class: 'bd-lbl bd-lbl-dark' }, ['全部设置备份']),
         el('div', { class: 'bd-hint', text: '仅备份设置；导入会覆盖当前设置并刷新。' }),
@@ -15349,6 +16087,21 @@
         setCfg('queueLauncherSize', v);
         UI.applyQueueBallSizes();
       };
+
+      const dynamicQuickSize = clamp(parseInt(cfg.dynamicQuickSize, 10) || DEFAULTS.dynamicQuickSize, 20, 60);
+      R.dynamicQuickSize.value = String(dynamicQuickSize);
+      R.dynamicQuickSizeLabel.textContent = dynamicQuickSize + ' px';
+      syncers.set('dynamicQuickSize', () => {
+        const v = clamp(parseInt(cfg.dynamicQuickSize, 10) || DEFAULTS.dynamicQuickSize, 20, 60);
+        R.dynamicQuickSize.value = String(v);
+        R.dynamicQuickSizeLabel.textContent = v + ' px';
+      });
+      R.dynamicQuickSize.oninput = () => {
+        const v = clamp(parseInt(R.dynamicQuickSize.value, 10) || DEFAULTS.dynamicQuickSize, 20, 60);
+        R.dynamicQuickSizeLabel.textContent = v + ' px';
+        setCfg('dynamicQuickSize', v);
+        UI.applyQuickButtonSizes();
+      };
       R.chkPanelAutoH.checked = !(Number(cfg.panelHeight) > 0);
       syncers.set('panelHeight', () => {
         R.chkPanelAutoH.checked = !(Number(cfg.panelHeight) > 0);
@@ -15421,7 +16174,7 @@
         else if (!cfg.keepAwake) { try { if (KeepAwake.lock) { const l = KeepAwake.lock; KeepAwake.lock = null; l.release(); } } catch (e) {  } }
       });
       bindChk(R.chkAudioAlive, 'audioKeepAlive', () => {
-        if (cfg.audioKeepAlive && (DL.running || DL.inflight.size)) KeepAwake.startAudio();
+        if (cfg.audioKeepAlive) KeepAwake.startAudio();
         else KeepAwake.stopAudio();
       });
       bindChk(R.chkRing, 'ringOn', () => refreshAllCards());
@@ -15476,7 +16229,7 @@
         try { Title.apply(); } catch (e) {  }
         try { FullscreenUI.apply(); } catch (e) {  }
         try {
-          if (cfg.audioKeepAlive && (DL.running || DL.inflight.size)) KeepAwake.startAudio();
+          if (cfg.audioKeepAlive) KeepAwake.startAudio();
           else KeepAwake.stopAudio();
         } catch (e) {  }
         try {
@@ -16400,6 +17153,9 @@
 
     async actionSupplementDownload(modeOverride) {
       const mode = CONTENT_MODES.indexOf(modeOverride) >= 0 ? modeOverride : contentModeNow();
+      if (PAGE.kind === 'play') {
+        return toast('视频详情页不支持“下载更新内容”，请到作者投稿页使用', 'warn');
+      }
       if (PAGE.kind === 'dynamic') {
         return toast('移步“投稿”页面使用此功能', 'warn');
       }
@@ -16823,50 +17579,6 @@
       }
     },
 
-    /**
-     * 只清这个 UID 的「已下载」记录（内存 + 状态 JSON + 未完成清单），
-     * **不删磁盘上的任何文件**。
-     */
-    async purgeUserRecords() {
-      const uid = PAGE.uid;
-      if (!uid) return toast('当前页面没有识别到 UID', 'warn');
-      const b = dlBucket(uid);
-      const n = b.set.size;
-      const nick = PAGE.name || (INDEX.users.get(String(uid)) || {}).name || '';
-      const lines = (INDEX.users.get(String(uid)) || {}).entries ? INDEX.users.get(String(uid)).entries.size : 0;
-      const okGo = await askConfirm('删除有关此用户的下载记录',
-        '将删除 UID ' + uid + (nick ? '（' + nick + '）' : '') + ' 的 ' + n + ' 条「已下载」记录'
-        + (lines ? '、下载日志里的 ' + lines + ' 行' : '') + '，以及该用户未完成的清单。\n'
-        + '只删记录，磁盘上已经下好的文件一个都不会动；删除之后这些内容会被当成「从没下过」，'
-        + '再次下载时会重新下载（同名文件仍按「同名跳过 / 加序号」处理）。',
-        { okText: '删除记录', cancelText: '取消' });
-      if (!okGo) return;
-      const removedIds = Array.from(b.set);
-      b.set.clear();
-      RECORDS.deleteIds(uid, removedIds);
-      b.dirty = true;
-      flushDlBucket(uid);
-      TOPICS.removeUser(uid);
-      dlVersion++;
-      let logOk = false;
-      try {
-        /* 不创建作者目录，只更新状态 JSON。 */
-        INDEX.users.delete(String(uid));
-        INDEX.dirty = true;
-        logOk = true;
-      } catch (e) {
-        LOG.err('清空该用户下载记录失败：' + ((e && e.message) || e));
-      }
-      const pre = [];
-      partialSet.forEach((k) => { if (k.indexOf(uid + '|') === 0) pre.push(k); });
-      pre.forEach((k) => partialSet.delete(k));
-      try { RECORDS.save(true); } catch (e) {  }
-      refreshAllCards();
-      this.renderStats();
-      toast('已删除 UID ' + uid + ' 的 ' + n + ' 条下载记录' + (logOk ? '（含日志）' : '（日志未写入：请先绑定目录）'));
-      LOG.sys('删除用户下载记录：UID ' + uid + ' · ' + n + ' 条' + (pre.length ? ' · 未完成 ' + pre.length + ' 条' : ''));
-    },
-
     exportJson() {
       const name = RECORDS.exportName();
       try {
@@ -17096,6 +17808,17 @@
       return !!(group && (group.fetching || group.fetchPending || group.running
         || QUEUES.pending(group.id) > 0
         || (Number(group.incompleteCount) || 0) > 0));
+    },
+
+    applyQuickButtonSizes() {
+      const size = clamp(parseInt(cfg.dynamicQuickSize, 10) || DEFAULTS.dynamicQuickSize, 20, 60);
+      document.querySelectorAll('.bd-quick-dl').forEach((btn) => {
+        try {
+          btn.style.width = size + 'px';
+          btn.style.height = size + 'px';
+          btn.style.fontSize = Math.max(12, Math.round(size * 0.52)) + 'px';
+        } catch (e) {  }
+      });
     },
 
     applyQueueBallSize(ball) {
@@ -18777,7 +19500,7 @@
       const footTxt = win.done + '/' + win.total;
       if (R.qFoot.textContent !== footTxt) R.qFoot.textContent = footTxt;
       const footTip = '计数按“任务（动态/封面）”统计：成功 ' + DL.stats.ok + ' 条 · 失败 ' + DL.stats.fail + ' 条 · 跳过 ' + DL.stats.skip + ' 条'
-        + ' · 跳过充电 ' + DL.chargeSkip + ' 条（开关板可关）'
+        + ' · 智能跳过充电 ' + DL.chargeSkip + ' 条'
         + '；图片级：失败 ' + DL.imgFail + ' 张 · 同名已存在跳过 ' + DL.imgSkip + ' 张';
       if (R.qFoot.title !== footTip) R.qFoot.title = footTip;
     },
@@ -18837,7 +19560,7 @@
       const isUserSpacePage = location.hostname === 'space.bilibili.com' && !!PAGE.uid;
       const hasModeHistory = hasCurrentSpaceModeHistory(mode);
       if (R.btnSupplement) {
-        R.btnSupplement.style.display = (!boundedNow && anyMode && (!isUserSpacePage || hasModeHistory)) ? '' : 'none';
+        R.btnSupplement.style.display = (PAGE.kind !== 'play' && !boundedNow && anyMode && (!isUserSpacePage || hasModeHistory)) ? '' : 'none';
         R.btnSupplement.disabled = isDynamic;
         R.btnSupplement.title = R.btnSupplement.disabled ? dynamicActionHint : '';
       }
@@ -18907,10 +19630,6 @@
     renderStats() {
       const R = this.R;
       if (!R.dbStats) return;
-      if (R.btnPurgeUser) {
-        R.btnPurgeUser.style.display = PAGE.uid ? '' : 'none';
-        R.btnPurgeUser.textContent = '删除有关此用户的下载记录' + (PAGE.uid ? ('（UID ' + PAGE.uid + '）') : '');
-      }
       const s = PAGE.uid ? INDEX.stats(PAGE.uid) : { posts: 0, covers: 0, last: 0 };
       let totalPosts = 0, totalCovers = 0, totalVideos = 0;
       INDEX.users.forEach((u) => { totalPosts += u.posts; totalCovers += u.covers; totalVideos += (u.videos || 0); });
@@ -19163,6 +19882,7 @@
     const scope = selectionScopeOf(ctx);
     const sameScope = scope === selectionScope;
     selectionScope = scope;
+    if (!sameScope) { try { clearQuickHosts(); } catch (e) {  } }
     let hadPageMode = false;
     if (!sameScope) {
       /*
@@ -19200,6 +19920,7 @@
 
   function onUrlChange() {
     lastHref = location.href;
+    try { clearQuickHosts(); } catch (e) {  }
     applyContext();
     LOG.sys('页面切换：' + (PAGE.uid ? 'UID ' + PAGE.uid : '非空间页') + ' / ' + PAGE.kind);
     UI.renderMain();
@@ -19219,7 +19940,7 @@
   function watchUrl() {
     setInterval(() => {
       if (location.href !== lastHref) onUrlChange();
-    }, 2000);
+    }, 500);
     try { window.addEventListener('popstate', checkRoute, { passive: true }); } catch (e) {  }
     try { window.addEventListener('hashchange', checkRoute, { passive: true }); } catch (e) {  }
     try {
@@ -19331,6 +20052,13 @@
     }
     window.addEventListener('resize', () => UI.layoutSoon());
     startObserver();
+    setInterval(() => {
+      if (document.hidden) return;
+      try {
+        if (PAGE.kind === 'dynamic') scanDynamicQuick(document);
+        else if (PAGE.kind === 'opusDetail') ensureOpusDetailCard();
+      } catch (e) {  }
+    }, 2500);
     document.addEventListener('click', onDocClickCapture, true);
     document.addEventListener('keydown', (e) => {
       if (e.altKey && (e.key === 'b' || e.key === 'B')) { e.preventDefault(); UI.toggle(); }
@@ -19366,10 +20094,17 @@
         try {
           FS.validateBinding().then((ok) => {
             try { UI.updateDirLabel(); } catch (e) {  }
-            if (!ok) {
+            /*
+             * 从后台切回时只做软校验。已保存句柄且此前可信的绑定不因一次
+             * queryPermission/枚举失败而重新锁门；真正写不进去时再提示。
+             */
+            if (!ok && !FS._trusted) {
               try { UI.applyBindingGate(true); } catch (e) {  }
               toast('下载位置授权已失效：点击悬浮球打开设置并重新授权', 'warn');
-            } else FS.ensureLoaded().catch(() => {});
+            } else {
+              try { UI.applyBindingGate(false); } catch (e) {  }
+              FS.ensureLoaded().catch(() => {});
+            }
           });
         } catch (e) {  }
         try { Title.apply(); } catch (e) { }
@@ -19473,8 +20208,7 @@
         out.logLines = LOG.lines.length;
         return out;
       };
-      uWin.__bdState = () => ({
-        page: PAGE.kind + (PAGE.uid ? '/' + PAGE.uid : ''),
+      uWin.__bdState = () => ({        page: PAGE.kind + (PAGE.uid ? '/' + PAGE.uid : ''),
         cardKinds: pageCardKinds(),
         features: Object.keys(PAGE_FEATURES[PAGE.kind] || {}).filter((k) => PAGE_FEATURES[PAGE.kind][k]),
         modePref: cfg.dlContentMode,
@@ -19523,3 +20257,5 @@
     try { console.error('[' + PRODUCT_NAME + '] 启动失败', e); } catch (err) {  }
   });
 })();
+
+

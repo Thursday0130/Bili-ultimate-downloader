@@ -10505,6 +10505,17 @@
     return m ? m[1] : '';
   }
 
+  function canonicalDynamicCard(card) {
+    if (!card || PAGE.kind !== 'dynamic') return card;
+    if (card.classList && card.classList.contains('bili-dyn-item')) return card;
+    /* .bili-dyn-list__item 只是外层占位，真正的卡片是里面的 .bili-dyn-item。 */
+    try {
+      const inner = card.querySelector && card.querySelector('.bili-dyn-item');
+      if (inner) return inner;
+    } catch (e) {  }
+    return card;
+  }
+
   function findCard(a, kind) {
     const cls = cardSelectorOf(kind);
     const near = a.closest(cls);
@@ -10525,7 +10536,7 @@
       if (ids.size === 1) best = node;
       else if (ids.size > 1) break;
     }
-    return best === a ? (a.closest('div') || a) : best;
+    return canonicalDynamicCard(best === a ? (a.closest('div') || a) : best);
   }
 
   function coverHost(card) {
@@ -10694,7 +10705,8 @@
    */
   function ensureQuickButton(card, id) {
     if (!quickButtonAllowed(card)) { removeQuickButton(card); return null; }
-    const host = coverHost(card) || card;
+    /* 动态页固定到卡片右下角（点赞按钮右侧）；图文详情页仍贴在正文区域。 */
+    const host = PAGE.kind === 'dynamic' ? card : (coverHost(card) || card);
     ensurePositioned(host);
     let btn = card.__bdQuickBtn;
     if (!btn || !btn.isConnected || btn.parentNode !== host) {
@@ -11231,6 +11243,7 @@
 
   function applyCard(cardEl, id, kind, uid) {
     if (!cardEl || !id) return null;
+    cardEl = canonicalDynamicCard(cardEl);
     let mk = cardMark.get(cardEl);
     if (mk && mk.id === id) {
       mk.kind = kind;
@@ -20244,3 +20257,5 @@
     try { console.error('[' + PRODUCT_NAME + '] 启动失败', e); } catch (err) {  }
   });
 })();
+
+

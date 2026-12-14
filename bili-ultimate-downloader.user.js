@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bili ultimate downloader
 // @namespace    bili-ultimate-downloader
-// @version      1.0.1
+// @version      1.0.2
 // @description  Archive Bilibili image posts, covers, and videos with resumable downloads, multi-audio support, queues, and optional WASM muxing.
 // @description:zh-CN  B站图文动态、视频与封面批量下载归档，支持断点续传、多音轨、队列和 WASM 混流。
 // @author       Thursday_0130@outlook.com
@@ -14,6 +14,7 @@
 // @copyright    2026 Thursday_0130
 // SPDX-License-Identifier: GPL-3.0-or-later
 // @match        https://space.bilibili.com/*
+// @match        https://t.bilibili.com/*
 // @match        https://search.bilibili.com/*
 // @match        https://www.bilibili.com/video/*
 // @match        https://www.bilibili.com/opus/*
@@ -60,7 +61,7 @@
   const PRODUCT_NAME = 'Bili ultimate downloader';
   const SPACE_ORIGIN = 'https://space.bilibili.com';
   const API = 'https://api.bilibili.com';
-  const SCRIPT_VERSION = 'V1.0.1';
+  const SCRIPT_VERSION = 'V1.0.2';
 
   const DEFAULTS = {
     cfgVersion: 28,
@@ -2373,9 +2374,8 @@
 
     findNickname() {
       /*
-       * 只在“空间页头部”找昵称。旧实现用 [class*="nickname"] 扫全页，
-       * 动态列表里每条动态也有昵称，导致三个状态圆点被挂到列表昵称上。
-       * 这里同时用“头部容器 + 排除动态卡片 + 顶部位置”三重约束。
+       * 只在“空间页头部”找昵称，用“头部容器 + 排除动态卡片 + 顶部位置”
+       * 三重约束，避免误挂到动态列表里的昵称上。
        */
       const HEADER_SELS = [
         '.space-header', '.header-entry', '.header-entry-mini', '.h-inner',
@@ -2838,10 +2838,9 @@
 
     async init() {
       /*
-       * 目录句柄必须尽量恢复：旧实现的 1.5s 超时会把“IndexedDB 慢”误判成
-       * “没有绑定”，随后重新要求用户选目录。这里先快速取，失败后再直接
-       * 取一次；恢复后先按可信绑定放行，权限/读写校验放到后台，避免
-       * 启动阶段因为一次权限查询或 entries() 抖动就锁死整个面板。
+       * 目录句柄必须尽量恢复：先快速取，失败后再直接取一次；恢复后先按
+       * 可信绑定放行，权限/读写校验放到后台，避免启动阶段因为一次权限
+       * 查询或 entries() 抖动就锁死整个面板。
        */
       let restored = null;
       try { restored = await idbGetFast('dir', 3000); } catch (e) { restored = null; }
@@ -2969,7 +2968,7 @@
 
     /*
      * 真实读写探测：只用于"证明能力"，任何一步都带超时，永不无限等待。
-     * 返回结构化报告，不再向上抛异常，调用方决定如何展示。
+     * 返回结构化报告，不向上抛异常，调用方决定如何展示。
      */
     async probeAccess(handle, options) {
       const h = handle || this.handle;
@@ -4229,7 +4228,11 @@
           if (j && j.code === 0 && j.data && j.data.item) {
             const m = normalizeDynamic(j.data.item);
             if (m.pics.length) { metaCacheSet(id, m); return { meta: m, code: 0 }; }
-            return { meta: null, code: 0, empty: true };
+            /*
+             * 纯文字动态没有图片，正文 / 作者 / 发布时间仍要交给下载流程；
+             * 不写图片缓存，避免影响图片数量统计。
+             */
+            return { meta: m, code: 0, empty: true };
           }
           return { meta: null, code: (j && j.code) || -1, message: (j && j.message) || '' };
         } catch (e) {
@@ -4320,15 +4323,18 @@
     let pics = [];
     if (major.opus && Array.isArray(major.opus.pics)) pics = major.opus.pics.map(normalizePic).filter(Boolean);
     else if (major.draw && Array.isArray(major.draw.items)) pics = major.draw.items.map(normalizePic).filter(Boolean);
-    const text = (major.opus && major.opus.summary && major.opus.summary.text) || (dyn.desc && dyn.desc.text) || '';
+    const text = dynamicTextFromData(item);
+    const textOut = String(text || '').trim();
     return {
       id: String(item.id_str || item.id || ''),
       kind: 'OP',
       uid: author.mid || 0,
       name: author.name || '',
       ts: (Number(author.pub_ts) || 0) * 1000,
-      text: String(text || '').trim(),
+      text: textOut,
       pics: pics,
+      /* 纯文字动态：接口没有返回任何图片，但有正文。 */
+      pureText: !pics.length && !!textOut,
       charging: isChargingItem(item),
     };
   }
@@ -4583,7 +4589,7 @@
     const id = String((meta && meta.id) || '');
     let cand = fitFullFileName(stem + '.html', dirRel || '');
     if (!names || typeof names.has !== 'function' || !names.has(cand)) return cand;
-    /* 文件名里带 cv 号，说明是同一条专栏的重试：直接覆盖，不再产生 _2 副本 */
+    /* 文件名里带 cv 号，说明是同一条专栏的重试：直接覆盖，避免产生 _2 副本 */
     if (id && cand.indexOf(id) >= 0) return cand;
     for (let i = 2; i < 200; i++) {
       cand = fitFullFileName(stem + '_' + i + '.html', dirRel || '');
@@ -4670,20 +4676,62 @@
     return 0;
   }
 
+  /* 去掉卡片里的操作栏、时间、装扮贴图等“非正文”节点后再取文字。 */
+  const CARD_TEXT_JUNK_SEL = '.bili-dyn-time, .bili-dyn-item__header, .bili-dyn-item__footer, '
+    + '.bili-dyn-item__more, .bili-dyn-action, .bili-dyn-item__decorate, .bili-dyn-item__decoration, '
+    + 'img, svg, video, '
+    + '.bili-rich-text__action, .dyn-card-opus__summary__action, .expand-btn, .bili-dyn-content__forw';
+
+  function cleanCardTextNode(node) {
+    if (!node) return '';
+    let root = node;
+    try { root = node.cloneNode(true); } catch (e) { root = node; }
+    try {
+      root.querySelectorAll(CARD_TEXT_JUNK_SEL).forEach((n) => {
+        try { n.remove(); } catch (e) {  }
+      });
+      /* 富文本里的 <br> 是真正的换行，textContent 会吞掉它。 */
+      root.querySelectorAll('br').forEach((br) => {
+        try { br.replaceWith('\n'); } catch (e) {  }
+      });
+    } catch (e) {  }
+    return normalizeCardText(root.textContent || '');
+  }
+
+  /* 发布时间/日期这类字符串不能冒充动态正文。 */
+  const TEXT_TIME_ONLY_RE = /^(刚刚|\d+\s*(?:秒|分钟|小时|天|周|个月|年)前|\d{4}\s*[-/.]\s*\d{1,2}\s*[-/.]\s*\d{1,2}(?:\s+\d{1,2}:\d{2}(?::\d{2})?)?|\d{1,2}\s*[-/月.]\s*\d{1,2}|\d{1,2}:\d{2}(?::\d{2})?)$/;
+
   function textFromCard(card) {
     if (!card || !card.querySelector) return '';
+    /*
+     * 1) 优先读卡片 Vue 数据里的 module_dynamic 正文：不含头像、昵称、
+     *    发布时间和装扮贴图，是纯文字动态最可靠的来源。
+     */
+    const viaVue = dynamicTextFromData(dynamicVueData(card));
+    if (viaVue && !TEXT_TIME_ONLY_RE.test(viaVue)) return viaVue.slice(0, 4000);
+    /*
+     * 2) DOM 兜底：只取正文容器（.bili-rich-text__content / .bili-rich-text），
+     *    并清掉头部、底部、时间、装扮贴图与“展开”按钮；转发文案区跳过。
+     */
     const sels = [
-      '.bili-dyn-content__text', '.dyn-card-opus__summary', '.dyn-card-opus__title',
-      '.bili-dyn-content', '.opus-card__text', '.opus-card__title',
-      '[class*="dyn-content"] [class*="text"]', '[class*="desc"]', '[class*="summary"]',
+      '.bili-dyn-content .bili-rich-text__content',
+      '.bili-dyn-content .bili-rich-text',
+      '.bili-dyn-content__orig__desc .bili-rich-text',
+      '.dyn-card-opus__summary',
+      '.bili-dyn-content__text',
+      '.dyn-card-opus__title',
+      '.bili-dyn-content__desc',
+      '.bili-dyn-content',
     ];
     for (let i = 0; i < sels.length; i++) {
       let n = null;
       try { n = card.querySelector(sels[i]); } catch (e) { n = null; }
       if (!n) continue;
-      const raw = String(n.getAttribute('title') || n.textContent || '')
-        .replace(/\s+/g, ' ').trim();
-      if (raw) return raw.slice(0, 2000);
+      if (n.closest && n.closest('.bili-dyn-content__forw, .bili-dyn-content__forw__desc')) continue;
+      const raw = cleanCardTextNode(n);
+      if (!raw) continue;
+      if (TEXT_TIME_ONLY_RE.test(raw)) continue;
+      return raw.slice(0, 4000);
     }
     return '';
   }
@@ -5139,18 +5187,22 @@
   };
 
   /**
-   * - cfg.mergeText = true：同一用户的所有动态文字追加写入同一个 txt（文件名 = 设置里的「动态文字文件名」）；
-   * - cfg.mergeText = false：每条动态一个 txt（文件名 = 设置名 + 发布时间 + 动态 ID，避免重名）；
+   * - 纯文字动态（没有图片）：一条动态一个 txt，文件名按设置里的「动态图片命名规则」，
+   *   直接落在“图文动态”归档目录；内容只写正文；
+   * - 图片动态附带文字：cfg.mergeText = true 时同一用户追加到同一个 txt，
+   *   否则每条动态一个带 _text 后缀的 txt；
    * - 未绑定目录时退化为浏览器下载。
    * 返回 true 表示确有写入。
    */
   async function savePostText(dirHandle, meta, dlTs, used, dirNames, dirKey, job) {
     const text = String((meta && meta.text) || '').trim();
+    if (!text) return false;
     const hasPics = !!(meta && meta.pics && meta.pics.length);
-    /* 纯文字动态即使关闭“保存动态文字”也必须保存文字。 */
-    if (!(cfg.saveText || (job && job.forceSaveText) || !hasPics) || !text) return false;
+    /* 没有图片的动态就是纯文字动态，必须保存为单个 txt。 */
+    const pureText = !hasPics;
+    /* 图片动态只有在开启“保存动态文字”或任务强制时才额外写文字。 */
+    if (!pureText && !cfg.saveText && !(job && job.forceSaveText)) return false;
     const total = Math.max(1, (meta.pics && meta.pics.length) || 1);
-    const vars = buildVars(meta, 0, total, dlTs, { needText: true });
     const isArticle = /^cv\d+$/i.test(String(meta.id || ''));
     const link = isArticle
       ? 'https://www.bilibili.com/read/' + meta.id
@@ -5158,6 +5210,41 @@
     const head = '发布时间：' + (meta.ts ? fmtTime(meta.ts, 'full') : '-')
       + '\n下载时间：' + fmtTime(now(), 'full')
       + '\n来源：' + link + '\n\n';
+
+    if (pureText) {
+      /*
+       * 纯文字动态：一条一个 txt，落在“图文动态”归档目录里。
+       * 文件名完全沿用设置页的「动态图片命名规则」(nameTemplate)：
+       * 单条文件 index=01、count=1，不追加 _text 之类的后缀。
+       * 内容只写正文，不写昵称、发布时间、头像/贴图等信息。
+       */
+      const vars = buildVars(meta, 0, 1, dlTs, { needText: true });
+      const derived = applyTemplate(cfg.nameTemplate || DEFAULTS.nameTemplate, vars)
+        .replace(/_{2,}/g, '_')
+        .replace(/^[_\-\s]+|[_\-\s]+$/g, '');
+      const base = sanitize(derived, 120)
+        || sanitize('动态_' + String(meta.id || ''), 120)
+        || 'untitled';
+      const body = text + '\n';
+      if (dirHandle) {
+        const finalName = await FS.withNameLock(dirKey || 'text', async () => {
+          const chosen = await resolveName(dirHandle, base, '.txt', used || new Set(), dirNames, {
+            itemId: meta.id, job: job,
+            relDir: String(dirKey || '').split('|').slice(1).join('|'),
+          });
+          if (chosen) await FS.write(dirHandle, chosen, body);
+          return chosen;
+        });
+        if (!finalName) return false;
+        LOG.ok('纯文字动态已保存：' + finalName);
+        return true;
+      }
+      saveAsLocalFile(base + '.txt', body, 'text/plain');
+      LOG.ok('纯文字动态已保存（浏览器下载）：' + base + '.txt');
+      return true;
+    }
+
+    const vars = buildVars(meta, 0, total, dlTs, { needText: true });
     if (cfg.mergeText) {
       const name = renderFilename(
         String(meta.uid || '') + '图文动态-all-' + fmtTime(dlTs, 'short'), {}, '.txt');
@@ -6024,6 +6111,15 @@
     },
 
     taskTitle(meta) {
+      /*
+       * 纯文字动态在队列里固定显示 {opus_id}，不要用正文/时间/昵称当标题。
+       * pureTextHint 来自图文列表接口的 cover 字段；等详情接口确认有图后，
+       * meta.pics 非空，标题恢复成正文，避免误伤图文动态。
+       */
+      if (meta && (meta.pureText
+        || (meta.pureTextHint && !(meta.pics && meta.pics.length)))) {
+        return String(meta.id || '') || '纯文字动态';
+      }
       let t = String((meta && (meta.text || meta.title)) || '').replace(/\s+/g, ' ').trim();
       if (t && UI_LABEL_RE.test(t)) t = '';
       if (t) return t.slice(0, 60);
@@ -6996,7 +7092,7 @@
       this._dupDecision = null;
       QueueLease.refreshQueueCount();
       this.running = QUEUES.activeBatchCount() > 0;
-      /* 单个队列暂停不再改写全局 paused；全局暂停只由 DL.pause()/resume() 管理 */
+      /* 单个队列暂停不改写全局 paused；全局暂停只由 DL.pause()/resume() 管理 */
       await this.flushGroup(group);
       if (!QUEUES.activeBatchCount() && !this.inflight.size) {
         try { Title.setDone(true); } catch (e) {  }
@@ -7654,11 +7750,18 @@
           UI.renderQueue(true);
         };
         if (chargingHit()) { skipCharging(meta.id); return; }
-        const pureTextCard = !!(job.noImages && String(meta.text || '').trim());
+        /* 纯文字：没有图片、但已经拿到正文（job.noImages 或接口标记）。 */
+        const isPureTextNow = (m) => !!(m && (!m.pics || !m.pics.length)
+          && String(m.text || '').trim() && (job.noImages || m.pureText));
+        let pureTextCard = isPureTextNow(meta);
         if ((!meta.pics || !meta.pics.length || (!isCover && !meta.ts)) && !pureTextCard) {
           const full = await resolveMeta(job);
-          if (full) meta = Object.assign({}, meta, full, { id: meta.id, uid: uid || full.uid });
+          if (full) {
+            meta = Object.assign({}, meta, full, { id: meta.id, uid: uid || full.uid });
+            pureTextCard = isPureTextNow(meta);
+          }
         }
+        if (pureTextCard) meta.pureText = true;
         if (!uid && meta.uid) uid = String(meta.uid);
         if (!uid && isCover && meta.bvid) {
           try {
@@ -7745,7 +7848,7 @@
         const hasTextToken = /\{(?:text|title)\}/.test(String(tpl) + ' ' + String(subTpl));
         const vars0 = buildVars(meta, 0, (meta.pics && meta.pics.length) || 1, dlTs, { needText: hasTextToken });
         const topicName = job.topic && job.topic.name ? topicFolderName(job.topic.name) : '';
-        /* 专题下载：文件直接落在专题文件夹里，不再按作者创建归档目录 */
+        /* 专题下载：文件直接落在专题文件夹里，不按作者创建归档目录 */
         let subdirs = topicName ? [topicName] : renderSubdir(subTpl, vars0);
 
         let dirHandle = null;
@@ -10300,7 +10403,7 @@
         return { uid: '', kind: 'play', keyword: '', listId: '', listType: '', bvid: bvid, avid: avid, p: Number(get('p')) || 0 };
       }
       /*
-       * www.bilibili.com 的搜索结果页不再支持；只有 search.bilibili.com/video
+       * www.bilibili.com 的搜索结果页不支持；只有 search.bilibili.com/video
        * 允许使用脚本（见下方 host 分支）。
        */
       if (path.indexOf('/search/') === 0) {
@@ -10310,6 +10413,20 @@
         return { uid: '', kind: 'wwwhome', keyword: '', listId: '', listType: '', bvid: '', avid: '', p: 0 };
       }
       return { uid: '', kind: 'other', keyword: '', listId: '', listType: '', bvid: '', avid: '', p: 0 };
+    }
+
+    if (location.hostname === 't.bilibili.com') {
+      /*
+       * 动态首页是“关注流”：同一页里混着很多作者的卡片，所以 PAGE.uid 必须
+       * 保持为空，由卡片层按每张卡片自己的作者归档；动态详情页 /<动态id>
+       * 与话题页暂不介入，避免把评论区的动态当成可下载卡片。
+       */
+      const path = location.pathname || '/';
+      const isFeed = path === '/' || path === '' || /^\/index(?:\.html)?$/i.test(path);
+      return {
+        uid: '', kind: isFeed ? 'dynamic' : 'other', keyword: '', listId: '', listType: '',
+        bvid: '', avid: '', p: 0,
+      };
     }
 
     if (location.hostname === 'search.bilibili.com') {
@@ -10543,6 +10660,7 @@
     const imgs = card.querySelectorAll('img');
     for (let i = 0; i < imgs.length; i++) {
       const img = imgs[i];
+      if (inCardChrome(img)) continue;
       const raw = img.getAttribute('src') || img.getAttribute('data-src') || '';
       if (!isContentImage(raw)) continue;
       const host = img.closest('a') || img.parentElement || card;
@@ -10552,6 +10670,7 @@
     let styled;
     try { styled = card.querySelectorAll('[style*="background"]'); } catch (e) { styled = []; }
     for (let i = 0; i < styled.length; i++) {
+      if (inCardChrome(styled[i])) continue;
       const st = styled[i].getAttribute('style') || '';
       if (st.indexOf('background-image') < 0) continue;
       const m = /url\((['"]?)([^'")]+)\1\)/.exec(st);
@@ -10617,51 +10736,229 @@
       return !!card.querySelector(
         '.bili-dyn-card-forward, .bili-dyn-forward, .bili-dyn-item__forward, '
         + '[class*="dyn-card-forward"], [class*="forward-card"], '
-        + '[class*="repost-card"], [class*="repost"]'
+        + '[class*="repost-card"], [class*="repost"], '
+        /* 转发动态的转发文案区，普通动态没有 __forw 节点 */
+        + '.bili-dyn-content__forw, .bili-dyn-content__forw__desc, [class*="bili-dyn-content__forw"]'
       );
     } catch (e) { return false; }
   }
 
   /*
-   * 新版动态卡片的 id 不一定在 <a href> 上，优先读取 B 站自己写的
+   * 动态首页（t.bilibili.com）的卡片 DOM 不直接写动态 id，真实数据在
+   * 卡片组件的 Vue 实例上（$props.data / data.id_str）。这里按 B 站现有
+   * 组件结构向上/向下各探一两层，兼容 Vue 2 的 __vue__ 与 Vue 3 的
+   * __vueParentComponent；取不到时返回 null，调用方继续走 DOM 兜底。
+   */
+  function dynamicVueData(card) {
+    if (!card) return null;
+    const nodes = [];
+    const push = (node) => { if (node && nodes.indexOf(node) < 0) nodes.push(node); };
+    let cur = card;
+    for (let depth = 0; cur && depth < 4; depth++) {
+      push(cur);
+      cur = cur.parentElement;
+    }
+    const first = card.firstElementChild;
+    push(first);
+    if (first) push(first.firstElementChild);
+    for (let i = 0; i < nodes.length; i++) {
+      const el = nodes[i];
+      let insts = null;
+      try { insts = [el.__vueParentComponent, el.__vue__]; } catch (e) { insts = null; }
+      if (!insts) continue;
+      for (let k = 0; k < insts.length; k++) {
+        const inst = insts[k];
+        if (!inst) continue;
+        let data = null;
+        try {
+          data = (inst.$props && inst.$props.data) || inst.data || null;
+        } catch (e) { data = null; }
+        if (!data) continue;
+        if (data.id_str || data.modules || data.module_dynamic) return data;
+      }
+    }
+    return null;
+  }
+
+  /* 动态模块可能是对象，也可能是 [{ module_author: {...} }, ...] 数组。 */
+  function dynamicModuleOf(data, key) {
+    if (!data) return null;
+    const mods = data.modules;
+    if (!mods) return null;
+    if (!Array.isArray(mods)) return mods[key] || null;
+    for (let i = 0; i < mods.length; i++) {
+      const item = mods[i];
+      if (!item || typeof item !== 'object') continue;
+      const keys = Object.keys(item);
+      for (let k = 0; k < keys.length; k++) {
+        const name = keys[k] === 'module_content' ? 'module_dynamic' : keys[k];
+        if (name === key && item[keys[k]]) return item[keys[k]];
+      }
+    }
+    return null;
+  }
+
+  function dynamicVueAuthor(card) {
+    const au = dynamicModuleOf(dynamicVueData(card), 'module_author');
+    if (!au) return null;
+    const uid = String(au.mid || au.uid || '');
+    if (!/^\d+$/.test(uid)) return null;
+    /* pub_ts 是精确发布时间；DOM 里的“10分钟前”只能估算。 */
+    return { uid: uid, name: String(au.name || '').slice(0, 40), ts: normTs(au.pub_ts) };
+  }
+
+  /* 正文规范化：保留段落换行，只压掉多余空格。 */
+  function normalizeCardText(s) {
+    return String(s == null ? '' : s)
+      .replace(/\r\n?/g, '\n')
+      .replace(/[ \t\f\v\u00a0]+/g, ' ')
+      .replace(/[ \t]*\n[ \t]*/g, '\n')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim();
+  }
+
+  /*
+   * 从 Vue 数据里取动态正文。兼容两种结构：
+   * - opus 结构：module_dynamic.paragraphs（para_type=1 的文本段落）
+   * - 常规结构：module_dynamic.desc.text 或 major.opus.summary.text
+   * 正文之外的头像、昵称、发布时间、装扮贴图都不会出现在这里。
+   */
+  function dynamicTextFromData(data) {
+    if (!data) return '';
+    const dyn = dynamicModuleOf(data, 'module_dynamic');
+    if (!dyn) return '';
+    if (Array.isArray(dyn.paragraphs)) {
+      let out = '';
+      for (let i = 0; i < dyn.paragraphs.length; i++) {
+        const p = dyn.paragraphs[i];
+        if (!p || p.para_type !== 1 || !p.text) continue;
+        const nodes = Array.isArray(p.text.nodes) ? p.text.nodes : [];
+        for (let k = 0; k < nodes.length; k++) {
+          const n = nodes[k];
+          if (!n) continue;
+          if (n.type === 'TEXT_NODE_TYPE_WORD') out += String((n.word && n.word.words) || '');
+          else if (n.type === 'TEXT_NODE_TYPE_RICH') out += String((n.rich && (n.rich.orig_text || n.rich.text)) || '');
+        }
+        out += '\n';
+      }
+      if (out.trim()) return normalizeCardText(out);
+    }
+    const major = dyn.major || {};
+    const text = (major.opus && major.opus.summary && major.opus.summary.text)
+      || (dyn.desc && dyn.desc.text) || '';
+    return normalizeCardText(text);
+  }
+
+  /*
+   * 判断卡片是否真的带“动态内含图片”：以 Vue 数据里的 major 为准，
+   * 避免把头像 / 装扮贴图当成图片。返回 null 表示数据不足，调用方走 DOM 兜底。
+   */
+  function dynamicCardHasImages(card) {
+    const data = dynamicVueData(card);
+    if (!data) return null;
+    if (data.orig || String(data.type || '') === 'DYNAMIC_TYPE_FORWARD') return null;
+    const type = String(data.type || '');
+    const dyn = dynamicModuleOf(data, 'module_dynamic');
+    const major = (dyn && dyn.major) || {};
+    if (major.archive || major.pgc || major.article || major.live_rcmd) return true;
+    const opusPics = (major.opus && Array.isArray(major.opus.pics)) ? major.opus.pics.length : 0;
+    const drawPics = (major.draw && Array.isArray(major.draw.items)) ? major.draw.items.length : 0;
+    if (opusPics || drawPics) return true;
+    if (major.opus || major.draw) return false;
+    if (type === 'DYNAMIC_TYPE_WORD' || type === 'DYNAMIC_TYPE_DRAW' || type === 'DYNAMIC_TYPE_OPUS') return false;
+    return null;
+  }
+
+  /* 转发动态：转发文案区 / Vue 数据里的 orig 都是可靠标记。 */
+  function dynamicIsForwarded(card) {
+    if (!card) return false;
+    const data = dynamicVueData(card);
+    if (data) {
+      if (data.orig) return true;
+      if (String(data.type || '') === 'DYNAMIC_TYPE_FORWARD') return true;
+    }
+    return isForwardedDynamic(card);
+  }
+
+  /*
+   * 从 Vue 数据里取可下载的 id：视频动态用 BV 号（按视频下载），
+   * 专栏用 cv id，图文/纯文字用 id_str（动态 id 与 opus id 相同）。
+   * 番剧 / 直播 / 转发等不支持的类型返回空串，避免按钮误触发。
+   */
+  function idFromDynamicVueData(data) {
+    if (!data) return '';
+    if (data.orig || String(data.type || '') === 'DYNAMIC_TYPE_FORWARD') return '';
+    const type = String(data.type || '');
+    const dyn = dynamicModuleOf(data, 'module_dynamic');
+    const major = (dyn && dyn.major) || null;
+    const archive = major && major.archive;
+    if (type === 'DYNAMIC_TYPE_AV' || (archive && archive.bvid)) {
+      const bvid = String((archive && archive.bvid) || '');
+      return /^BV[0-9A-Za-z]+$/.test(bvid) ? 'VC-' + bvid : '';
+    }
+    if (type === 'DYNAMIC_TYPE_ARTICLE') {
+      const article = major && major.article;
+      const aid = article && (article.id || article.aid);
+      return aid ? ('cv' + String(aid).replace(/^cv/i, '')) : '';
+    }
+    if (type === 'DYNAMIC_TYPE_PGC' || type === 'DYNAMIC_TYPE_PGC_UNION'
+      || type === 'DYNAMIC_TYPE_LIVE' || type === 'DYNAMIC_TYPE_LIVE_RCMD'
+      || type === 'DYNAMIC_TYPE_MUSIC' || type === 'DYNAMIC_TYPE_COURSES_SEASON') {
+      return '';
+    }
+    /* 只用 id_str：动态 id 的数字形式在超长时会丢精度。 */
+    const id = String(data.id_str || '').trim();
+    return /^\d+$/.test(id) ? id : '';
+  }
+
+  /*
+   * 新版动态卡片的 id 不一定在 <a href> 上，优先读取卡片 Vue 数据与
    * data-* 字段，再退回链接。这样即使卡片结构调整，快速按钮仍能显示。
    */
   function dynamicCardId(card) {
     if (!card) return '';
     const existing = String(card.getAttribute('data-bd-card') || '');
     if (existing) return existing;
-    const attrs = ['data-dyn-id', 'data-dynamic-id', 'data-id', 'data-opus-id', 'data-oid'];
-    for (let i = 0; i < attrs.length; i++) {
-      const raw = String(card.getAttribute(attrs[i]) || '').trim();
-      if (!raw) continue;
+
+    const vueId = idFromDynamicVueData(dynamicVueData(card));
+    if (vueId) return vueId;
+
+    /* 视频 / 专栏 / 图文详情链接最可靠，优先于其它数据字段。 */
+    const urls = [];
+    try {
+      card.querySelectorAll('[data-url*="/opus/"], [data-url*="/video/BV"], [data-url*="/read/cv"]')
+        .forEach((n) => urls.push(String(n.getAttribute('data-url') || '')));
+    } catch (e) {  }
+    try {
+      card.querySelectorAll('a[href*="/opus/"], a[href*="/video/BV"], a[href*="/read/cv"]')
+        .forEach((n) => urls.push(String(n.getAttribute('href') || '')));
+    } catch (e) {  }
+    for (let i = 0; i < urls.length; i++) {
+      const kind = kindOfHref(urls[i]);
+      if (!kind) continue;
+      const id = extractIdFromHref(urls[i], kind);
+      if (id) return id;
+    }
+
+    const readAttr = (el, name) => {
+      if (!el || !el.getAttribute) return '';
+      const raw = String(el.getAttribute(name) || '').trim();
+      if (!raw) return '';
       if (/^BV[0-9A-Za-z]+$/.test(raw)) return 'VC-' + raw;
       if (/^\d+$/.test(raw)) return raw;
+      return '';
+    };
+    const attrs = ['dyn-id', 'data-bvid', 'data-dyn-id', 'data-dynamic-id', 'data-opus-id', 'data-oid', 'data-id'];
+    for (let i = 0; i < attrs.length; i++) {
+      const hit = readAttr(card, attrs[i]);
+      if (hit) return hit;
     }
     /* 有些版本把 dyn id 放在卡片内部的内容节点上。 */
     for (let i = 0; i < attrs.length; i++) {
       let node = null;
       try { node = card.querySelector('[' + attrs[i] + ']'); } catch (e) { node = null; }
-      if (!node) continue;
-      const raw = String(node.getAttribute(attrs[i]) || '').trim();
-      if (/^BV[0-9A-Za-z]+$/.test(raw)) return 'VC-' + raw;
-      if (/^\d+$/.test(raw)) return raw;
-    }
-    /* 新版图文动态卡片经常没有 <a>，真实链接放在 data-url 上。 */
-    const dataUrls = card.querySelectorAll('[data-url*="/opus/"], [data-url*="/video/BV"], [data-url*="/read/cv"]');
-    for (let i = 0; i < dataUrls.length; i++) {
-      const href = dataUrls[i].getAttribute('data-url') || '';
-      const kind = kindOfHref(href);
-      if (!kind) continue;
-      const id = extractIdFromHref(href, kind);
-      if (id) return id;
-    }
-    const links = card.querySelectorAll('a[href*="/opus/"], a[href*="/video/BV"], a[href*="/read/cv"]');
-    for (let i = 0; i < links.length; i++) {
-      const href = links[i].getAttribute('href') || '';
-      const kind = kindOfHref(href);
-      if (!kind) continue;
-      const id = extractIdFromHref(href, kind);
-      if (id) return id;
+      const hit = readAttr(node, attrs[i]);
+      if (hit) return hit;
     }
     return '';
   }
@@ -10678,7 +10975,7 @@
   function quickButtonAllowed(card) {
     if (!card || !card.isConnected) return false;
     if (PAGE.kind !== 'dynamic' && PAGE.kind !== 'opusDetail') return false;
-    if (isForwardedDynamic(card)) return false;
+    if (dynamicIsForwarded(card)) return false;
     return true;
   }
 
@@ -10689,7 +10986,6 @@
     document.querySelectorAll('[data-bd-card]').forEach((card) => {
       card.__bdQuickBtn = null;
     });
-    /* 清理旧版本遗留的 portal。 */
     const layer = document.getElementById('bd-quick-overlay');
     if (layer) {
       try { layer.remove(); } catch (e) {  }
@@ -10747,7 +11043,7 @@
       toast('未能识别该动态，无法快速下载', 'warn');
       return;
     }
-    if (isForwardedDynamic(card)) {
+    if (dynamicIsForwarded(card)) {
       toast('转发的动态暂不支持快速下载', 'warn');
       return;
     }
@@ -10802,24 +11098,42 @@
     ensurePositioned(card);
   }
 
-  function scanDynamicQuick(root) {
-    if (PAGE.kind !== 'dynamic') return;
+  function dynamicFeedCards(root) {
     const scope = root && root.querySelectorAll ? root : document;
     const cards = [];
-    if (scope.matches && scope.matches('.bili-dyn-item, .bili-dyn-list__item')) cards.push(scope);
+    const add = (c) => { if (c && cards.indexOf(c) < 0) cards.push(c); };
+    try { scope.querySelectorAll('.bili-dyn-item').forEach(add); } catch (e) {  }
     try {
-      scope.querySelectorAll('.bili-dyn-item, .bili-dyn-list__item').forEach((c) => {
-        if (cards.indexOf(c) < 0) cards.push(c);
+      scope.querySelectorAll('.bili-dyn-list__item').forEach((c) => {
+        /* .bili-dyn-list__item 只是外层占位，里面还有 .bili-dyn-item 时以后者为准 */
+        let inner = null;
+        try { inner = c.querySelector('.bili-dyn-item'); } catch (e) { inner = null; }
+        if (!inner) add(c);
       });
     } catch (e) {  }
+    if (scope.matches) {
+      try {
+        if (scope.matches('.bili-dyn-item')) add(scope);
+        else if (scope.matches('.bili-dyn-list__item') && !scope.querySelector('.bili-dyn-item')) add(scope);
+      } catch (e) {  }
+    }
+    return cards;
+  }
+
+  function scanDynamicQuick(root) {
+    if (PAGE.kind !== 'dynamic') return;
+    const cards = dynamicFeedCards(root);
+    /* 关注流（动态首页）混着直播、番剧、广告卡片：解析不出可下载 id 就不加按钮。 */
+    const feedMode = !PAGE.uid;
     for (let i = 0; i < cards.length; i++) {
       const card = cards[i];
       if (!card || !card.isConnected) continue;
-      if (isForwardedDynamic(card)) { removeQuickButton(card); continue; }
+      if (dynamicIsForwarded(card)) { removeQuickButton(card); continue; }
       const id = dynamicCardId(card);
       const mk = cardMark.get(card);
       if (!id) {
-        /* id 暂未出现在 DOM 上也先展示按钮，点击时再解析。 */
+        if (feedMode) { removeQuickButton(card); continue; }
+        /* 空间动态页：id 暂未出现在 DOM 上也先展示按钮，点击时再解析。 */
         ensureQuickButton(card, '');
         continue;
       }
@@ -11070,12 +11384,17 @@
         return;
       }
       const r = await detailMeta(id);
-      if (!(r && r.meta)) {
+      /* 纯文字动态没有图片可数：记一次冷却，避免反复请求，也不弹“失败”提示。 */
+      if (!(r && r.meta) || r.empty) {
         countFailAt.set(id, now() + 60000);
-        LOG.info('数量查询失败 ' + id + ' code=' + (r && r.code));
-        if (!countFailNotified) {
-          countFailNotified = true;
-          toast('图片数量查询失败（接口受限 / 风控），已暂停查询 60 秒', 'warn');
+        if (r && r.empty) {
+          LOG.info('该动态没有图片（纯文字）：' + id);
+        } else {
+          LOG.info('数量查询失败 ' + id + ' code=' + (r && r.code));
+          if (!countFailNotified) {
+            countFailNotified = true;
+            toast('图片数量查询失败（接口受限 / 风控），已暂停查询 60 秒', 'warn');
+          }
         }
       }
     }
@@ -11089,8 +11408,22 @@
     if (!raw) return false;
     const s = String(raw);
     if (s.indexOf('hdslb.com') < 0) return false;
-    if (/\/bfs\/(face|emote|vip|activity)\//.test(s)) return false;
+    /*
+     * face=头像、emote=表情、vip/activity=角标活动图、garb/deco=装扮贴图。
+     * 动态卡片右上角的装饰贴图（module_author.decorate.card_url）属于装扮资源，
+     * 不是动态自带的图片，必须排除，否则纯文字动态会被误判成图文动态。
+     */
+    if (/\/bfs\/(face|emote|vip|activity|garb|decorate|deco)\//.test(s)) return false;
     return true;
+  }
+
+  /* 头像 / 昵称 / 发布时间 / 操作栏 / 装扮贴图都不是动态内容图片。 */
+  const CARD_CHROME_SEL = '.bili-dyn-item__header, .bili-dyn-item__footer, .bili-dyn-item__more, '
+    + '.bili-dyn-action, .bili-dyn-time, .bili-dyn-item__decorate, [class*="avatar"]';
+
+  function inCardChrome(el) {
+    if (!el || !el.closest) return false;
+    try { return !!el.closest(CARD_CHROME_SEL); } catch (e) { return false; }
   }
 
   function collectCardImageUrls(rootEl) {
@@ -11105,6 +11438,7 @@
     try { nodes = rootEl.querySelectorAll('img'); } catch (e) { nodes = []; }
     for (let i = 0; i < nodes.length; i++) {
       const img = nodes[i];
+      if (inCardChrome(img)) continue;
       push(img.getAttribute('src'));
       push(img.getAttribute('data-src'));
       const srcset = img.getAttribute('srcset') || img.getAttribute('data-srcset') || '';
@@ -11117,6 +11451,7 @@
     try { styled = rootEl.querySelectorAll('[style*="background"]'); } catch (e) { styled = []; }
     const re = /url\((['"]?)([^'")]+)\1\)/g;
     for (let i = 0; i < styled.length; i++) {
+      if (inCardChrome(styled[i])) continue;
       const st = styled[i].getAttribute('style') || '';
       if (st.indexOf('background-image') < 0) continue;
       re.lastIndex = 0;
@@ -11125,7 +11460,10 @@
     }
     let vids;
     try { vids = rootEl.querySelectorAll('video[poster]'); } catch (e) { vids = []; }
-    for (let i = 0; i < vids.length; i++) push(vids[i].getAttribute('poster'));
+    for (let i = 0; i < vids.length; i++) {
+      if (inCardChrome(vids[i])) continue;
+      push(vids[i].getAttribute('poster'));
+    }
     return out;
   }
 
@@ -11645,7 +11983,12 @@
      * 否则下载记录和重复判定会记到错误的 UID 上。
      */
     const pageAuthorOwns = !!PAGE.uid && PAGE.kind !== 'favlist' && PAGE.kind !== 'watchlater';
-    const au = pageAuthorOwns ? null : cardAuthor(card);
+    let au = pageAuthorOwns ? null : cardAuthor(card);
+    /* DOM 里只有“10分钟前”，精确发布时间从卡片 Vue 数据补。 */
+    if (au && !au.ts) {
+      const va = dynamicVueAuthor(card);
+      if (va && va.ts) au = { uid: au.uid, name: au.name || va.name || '', ts: va.ts };
+    }
     const uid = au && au.uid ? au.uid : (pageAuthorOwns ? PAGE.uid : '');
     const ownerName = (au && au.name) || (pageAuthorOwns ? PAGE.name : '');
     let meta;
@@ -11657,7 +12000,10 @@
       meta.uid = uid;
       if (ownerName) meta.name = ownerName;
     } else {
-      meta = { id: id, kind: kind, uid: uid, name: ownerName, ts: 0, text: '', pics: [] };
+      meta = {
+        id: id, kind: kind, uid: uid, name: ownerName,
+        ts: (au && au.ts) || 0, text: '', pics: [],
+      };
       if (kind === 'ART') {
         try {
           const t = card.querySelector('h3, .bili-article-card__title, [class*="article"][class*="title"], [class*="title"]');
@@ -11668,11 +12014,28 @@
         meta.text = textFromCard(card);
       }
     }
+    if (!meta.ts) {
+      /* 空间动态页 pageAuthorOwns=true 时拿不到 au.ts，这里统一从 Vue 补精确时间。 */
+      const vts = dynamicVueAuthor(card);
+      if (vts && vts.ts) meta.ts = vts.ts;
+    }
     if (!meta.ts) meta.ts = tsOfCard(card);
+    const domHasPics = collectCardImageUrls(card).length > 0;
+    let noImages = (kind === 'OP' || kind === 'ART') && !domHasPics;
+    if (kind === 'OP') {
+      /*
+       * 头像、昵称、发布时间、装扮贴图已经在上面的图片收集里排除。
+       * DOM 里能看到真实内容图时一律按图文动态处理；DOM 没看到时，
+       * 再用 Vue 数据确认是不是“接口有图但还没渲染”。
+       */
+      if (noImages && dynamicCardHasImages(card) === true) noImages = false;
+      meta.pureText = noImages && !!String(meta.text || '').trim();
+      noImages = meta.pureText;
+    }
     return {
       uid: uid, name: meta.name || ownerName, card: card, kind: kind, meta: meta,
       /* 纯文字卡片不需要再请求详情接口；保留文字即可直接落盘。 */
-      noImages: (kind === 'OP' || kind === 'ART') && !collectCardImageUrls(card).length,
+      noImages: noImages,
     };
   }
 
@@ -11693,6 +12056,13 @@
         if (/^\d+$/.test(mid)) return { uid: mid, name: '' };
       }
     } catch (e) {  }
+    /* 动态首页的卡片 DOM 偶尔不带作者链接，改从卡片 Vue 数据取 mid。 */
+    if (PAGE.kind === 'dynamic') {
+      try {
+        const va = dynamicVueAuthor(card);
+        if (va) return va;
+      } catch (e) {  }
+    }
     return null;
   }
 
@@ -11890,6 +12260,38 @@
     '[class*="dyn-action"]', '[class*="action-menu"]', '[class*="more-menu"]',
   ].join(',');
 
+  /*
+   * Picviewer CE+ 的大图窗口 / 浮动工具栏优先级最高，不能被卡片点击逻辑吞掉。
+   * 它的界面类名统一以 pv- 开头（#pv-float-bar-container、.pv-float-bar-button、
+   * .pv-pic-window-*、.pv-gallery-*、.pv-magnifier-* 等），同时兼容用 picviewer
+   * 字样的名称。
+   */
+  const PICVIEWER_SEL = [
+    '#picviewer', '.picviewer', '[id*="picviewer" i]', '[class*="picviewer" i]',
+    '#pv-float-bar-container', '.pv-float-bar-button',
+    '[id^="pv-"]', '[class^="pv-"]', '[class*=" pv-"]',
+  ].join(',');
+
+  function picviewerHit(node) {
+    if (!node || typeof node.closest !== 'function') return false;
+    try { return !!node.closest(PICVIEWER_SEL); } catch (e) { return false; }
+  }
+
+  function isPicviewerTarget(target, ev) {
+    if (picviewerHit(target)) return true;
+    /* 若事件来自 shadow DOM，e.target 会被重定向到宿主，closest 会停边界；
+     * composedPath 里才拿得到真正的 Picviewer 节点。 */
+    try {
+      const path = ev && typeof ev.composedPath === 'function' ? ev.composedPath() : null;
+      if (path) {
+        for (let i = 0; i < path.length; i++) {
+          if (picviewerHit(path[i])) return true;
+        }
+      }
+    } catch (e) {  }
+    return false;
+  }
+
   function isNativeCardControl(target) {
     if (!target || !target.closest) return false;
     try { return !!target.closest(NATIVE_CARD_CONTROL); } catch (e) { return false; }
@@ -11898,7 +12300,7 @@
   function onDocClickCapture(e) {
     try { if (FS) FS._lastGestureAt = now(); } catch (e) {  }
     /* Picviewer CE+ 的浮动工具栏/大图窗口优先级最高，不能被卡片点击逻辑吞掉。 */
-    if (isPicviewerTarget(e.target)) return;
+    if (isPicviewerTarget(e.target, e)) return;
     if (cfg.audioKeepAlive) KeepAwake.startAudio();
     if (!folderBindingReady() && cfg.selectMode !== 'off') {
       const t0 = e.target;
@@ -12337,9 +12739,16 @@
         const jump = String(it.jump_url || '');
         if (!id || jump.indexOf('/opus/') === -1) continue;
         if (cfg.skipCharging && isChargingItem(it)) chargeMarked++;
+        /* 图文列表接口里纯文字动态的 cover 为空：用于队列条目立即显示 opus_id。 */
+        const coverRaw = it.cover;
+        const coverUrl = typeof coverRaw === 'string' ? coverRaw : ((coverRaw && coverRaw.url) || '');
         const job = {
           uid: uid, name: PAGE.name, card: null, kind: 'OP',
-          meta: { id: id, kind: 'OP', uid: uid, name: PAGE.name, ts: pubTsOfItem(it), text: String(it.content || '').trim(), pics: [] },
+          meta: {
+            id: id, kind: 'OP', uid: uid, name: PAGE.name, ts: pubTsOfItem(it),
+            text: String(it.content || '').trim(), pics: [],
+            pureTextHint: !coverUrl,
+          },
         };
         jobs.push(job);
         pageJobs.push(job);
@@ -13249,7 +13658,7 @@
   .bd-qtext { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 11px; }
   .bd-qmeta { width: 100%; height: 3px; background: #f1f2f3; border-radius: 2px; overflow: hidden; }
   .bd-qmeta i { display: block; height: 100%; width: 0; background: var(--bd-theme); transition: width .2s ease; }
-  /* 首次绘制 / 已经完成的进度条不再播放 0→100% 的补间动画 */
+  /* 首次绘制 / 已经完成的进度条不播放补间动画 */
   .bd-qmeta i.bd-bar-instant { transition: none !important; }
   .bd-qrow.bd-q-ok .bd-qmeta i { background: #22c55e; }
   .bd-qnum {
@@ -13833,7 +14242,7 @@
       if (busy || !group) return;
       if (excluded && group.id === excluded) return;
       if (String(group.boundedKey || '') !== ctxKey) return;
-      /* 用户停止/取消过的队列不再占用“专题队列”名额 */
+      /* 用户停止/取消过的队列不占用“专题队列”名额 */
       if (group.stopping && !group.running && !group.fetching) return;
       if (group.fetching || group.fetchPending || group.running || group.starting) { busy = true; return; }
       const tasks = QUEUES.tasks(group.id) || [];
@@ -15761,7 +16170,7 @@
         pageSection('界面与外观', '控制脚本面板、字体、透明度和主题色。'),
         tipLabel('下载队列悬浮球直径', '同时影响右上角角标尺寸。', [R.queueLauncherSizeLabel]),
         R.queueLauncherSize,
-        tipLabel('动态页快速下载按钮直径', '动态页每张卡片右下角的快速下载按钮；默认 30px。', [R.dynamicQuickSizeLabel]),
+        tipLabel('动态页快速下载按钮直径', '空间动态页与动态首页（t.bilibili.com）每张卡片右下角的快速下载按钮；默认 30px。', [R.dynamicQuickSizeLabel]),
         R.dynamicQuickSize,
         tipSwitch(R.chkPanelAutoH, '主面板高度自适应内容', '面板和队列窗口仍可通过边缘或角落拖动缩放。'),
         tipLabel('全部字体缩放', '统一缩放脚本 UI 中的文字。', [R.fontScaleLabel]),
@@ -16593,7 +17002,7 @@
         lastEnterAt = at;
         this._hoverOverLauncher = true;
         this.cancelHoverHide();
-        /* 未绑定下载位置：悬浮球不弹旧向导，直接打开设置页并提示 */
+        /* 未绑定下载位置：悬浮球直接打开设置页并提示 */
         if (!folderBindingReady()) {
           this.showFolderSetupReminder('还没有完成本地文件夹绑定和授权，下载功能暂不可用。');
           return;
@@ -17707,7 +18116,9 @@
       UI.applyLauncherPos();
       UI.applyLauncherStatus();
       UI.updateQueueBall();
-      if (R.headSub) R.headSub.textContent = PAGE.uid ? ('UID ' + PAGE.uid + (PAGE.name ? ' · ' + PAGE.name : '')) : '非空间页';
+      if (R.headSub) R.headSub.textContent = PAGE.uid
+        ? ('UID ' + PAGE.uid + (PAGE.name ? ' · ' + PAGE.name : ''))
+        : (PAGE.kind === 'dynamic' ? '动态首页 · 关注流' : '非空间页');
       UI.qWindows.forEach((_ref, id) => UI.paintQueueWindow(id, false));
     }),
 
@@ -18175,7 +18586,7 @@
         ev.stopPropagation();
         const cur = QUEUES.get(id) || group;
         if (this.groupSettled(cur)) {
-          /* 空队列或全部结束：直接关闭窗口（不再最小化为悬浮球） */
+          /* 空队列或全部结束：直接关闭窗口（不最小化为悬浮球） */
           this.clearGroupQueue(id, { force: true });
           return;
         }
@@ -18460,7 +18871,7 @@
             }));
           }
           visibleRows.forEach((task) => {
-            /* 复用已有行节点：重建列表时不再重挂 DOM，进度条不会重播动画。 */
+            /* 复用已有行节点：重建列表时不重挂 DOM，进度条不会重播动画。 */
             let row = ref.pool.get(task.key);
             if (!row) {
               row = this.makeQueueRow(task.key);
@@ -19035,7 +19446,7 @@
         return true;
       }
       if (!tasks.length && !QUEUES.pending(group.id) && !group.running) {
-        /* 没有任何任务：直接关闭窗口并移除这个空队列，不再最小化 */
+        /* 没有任何任务：直接关闭窗口并移除这个空队列，不最小化 */
         this.closeEmptyGroupWindow(group);
         return true;
       }
@@ -19564,10 +19975,15 @@
         R.btnSupplement.disabled = isDynamic;
         R.btnSupplement.title = R.btnSupplement.disabled ? dynamicActionHint : '';
       }
-      R.btnAll.style.display = (!boundedNow && (imgMode && featOn('img')) && (isOpus || isSearch || isDynamic)) ? '' : 'none';
+      /*
+       * 动态首页（t.bilibili.com）是关注流：PAGE.uid 为空，没有“当前作者”可枚举，
+       * 隐藏全量抓取入口；单条卡片仍可用快速按钮 / 勾选 / 点击立即下载。
+       */
+      const feedMixed = isDynamic && !PAGE.uid;
+      R.btnAll.style.display = (!boundedNow && !feedMixed && (imgMode && featOn('img')) && (isOpus || isSearch || isDynamic)) ? '' : 'none';
       const showPair = (vidMode && featOn('video')) || (covMode && featOn('cover'));
       const allOk = (isVideo || isHome || isDynamic || isSearch || isLists) && (!vidMode || !!PAGE.uid);
-      R.btnVideoAll.style.display = (!boundedNow && showPair && allOk) ? '' : 'none';
+      R.btnVideoAll.style.display = (!boundedNow && !feedMixed && showPair && allOk) ? '' : 'none';
       const dynamicAllVideoBlocked = isDynamic && vidMode;
       if (dynamicAllVideoBlocked) {
         R.btnVideoAll.disabled = true;
@@ -19630,16 +20046,19 @@
     renderStats() {
       const R = this.R;
       if (!R.dbStats) return;
-      const s = PAGE.uid ? INDEX.stats(PAGE.uid) : { posts: 0, covers: 0, last: 0 };
       let totalPosts = 0, totalCovers = 0, totalVideos = 0;
       INDEX.users.forEach((u) => { totalPosts += u.posts; totalCovers += u.covers; totalVideos += (u.videos || 0); });
+      /* 动态首页是关注流：没有单一 UID，统计展示全部作者的合计。 */
+      const s = PAGE.uid
+        ? INDEX.stats(PAGE.uid)
+        : { posts: totalPosts, covers: totalCovers, videos: totalVideos, last: 0 };
       TOPICS.refresh();
       let topicVideoTotal = 0;
       TOPICS.map.forEach((t) => { topicVideoTotal += (t.videos || []).length; });
       totalVideos += topicVideoTotal;
       R.dbStats.textContent = '';
       R.dbStats.appendChild(el('div', { class: 'bd-hint' }, [
-        '当前 UID ' + (PAGE.uid || '-') + '：已下载动态 ' + s.posts + ' 个 · 视频封面 ' + s.covers + ' 个 · 视频 ' + (s.videos || 0) + ' 个',
+        (PAGE.uid ? ('当前 UID ' + PAGE.uid) : '动态首页') + '：已下载动态 ' + s.posts + ' 个 · 视频封面 ' + s.covers + ' 个 · 视频 ' + (s.videos || 0) + ' 个',
       ]));
       R.dbStats.appendChild(el('div', { class: 'bd-hint' }, [
         '合计：' + INDEX.users.size + ' 位用户 · ' + totalPosts + ' 个动态 · ' + totalCovers + ' 个视频封面 · ' + totalVideos + ' 个视频',
@@ -19766,7 +20185,7 @@
 
     /*
      * 未绑定时的统一引导：直接打开设置页、让存储位置区域持续闪烁，
-     * 并弹出提醒对话框；不再自动弹出文件夹选择器或旧的授权向导。
+     * 并弹出提醒对话框。
      */
     showFolderSetupReminder(reason) {
       const text = String(reason || '').trim()
@@ -20257,5 +20676,4 @@
     try { console.error('[' + PRODUCT_NAME + '] 启动失败', e); } catch (err) {  }
   });
 })();
-
 

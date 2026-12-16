@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bili ultimate downloader
 // @namespace    bili-ultimate-downloader
-// @version      1.0.2
+// @version      1.0.3
 // @description  Archive Bilibili image posts, covers, and videos with resumable downloads, multi-audio support, queues, and optional WASM muxing.
 // @description:zh-CN  B站图文动态、视频与封面批量下载归档，支持断点续传、多音轨、队列和 WASM 混流。
 // @author       Thursday_0130@outlook.com
@@ -61,10 +61,10 @@
   const PRODUCT_NAME = 'Bili ultimate downloader';
   const SPACE_ORIGIN = 'https://space.bilibili.com';
   const API = 'https://api.bilibili.com';
-  const SCRIPT_VERSION = 'V1.0.2';
+  const SCRIPT_VERSION = 'V1.0.3';
 
   const DEFAULTS = {
-    cfgVersion: 28,
+    cfgVersion: 29,
     uiLang: '',
     complianceAccepted: false,
 
@@ -157,8 +157,13 @@
     videoAttachDesc: false,
     videoSubtitleFmt: 'srt',
 
-    videoQueueConc: 1,
-    videoChunkConcurrency: 2,
+    videoChunkMB: 4,
+    videoStreamParallel: true,
+    videoGlobalRangeConcurrency: 24,
+    videoHostCooldownSec: 60,
+    videoCdnAuto: true,
+    videoQueueConc: 2,
+    videoChunkConcurrency: 6,
     videoInterval: 5000, videoJitter: 2000,
     videoResume: true,
     videoSubdirTemplate: '{archive}/{uid}视频',
@@ -177,14 +182,17 @@
     videoWasmUrl: '',
   };
 
-  const VIDEO_RANGE_CHUNK_MB = 4;
-  const VIDEO_RANGE_CHUNK_CONC = 2;
+  const VIDEO_RANGE_CHUNK_MB = DEFAULTS.videoChunkMB;
+  const VIDEO_RANGE_CHUNK_CONC = DEFAULTS.videoChunkConcurrency;
   const VIDEO_GLOBAL_RANGE_LIMIT = 64;
+  function videoGlobalRangeLimit() {
+    return clamp(parseInt(cfg.videoGlobalRangeConcurrency, 10) || DEFAULTS.videoGlobalRangeConcurrency, 4, VIDEO_GLOBAL_RANGE_LIMIT);
+  }
   const VideoRangeGate = {
     active: 0,
     waiters: [],
     async acquire(cancel) {
-      while (this.active >= VIDEO_GLOBAL_RANGE_LIMIT) {
+      while (this.active >= videoGlobalRangeLimit()) {
         if (cancel && cancel.aborted) return false;
         await new Promise((resolve) => this.waiters.push(resolve));
       }
@@ -249,8 +257,8 @@
     return { edge: edge, pos: Math.round(pct) };
   }
   /**
-   * 后台页的 DOM 计时器会被浏览器降频。下载循环的等待改由专用 Worker 计时，
-   * 普通页面仍直接使用 setTimeout；不支持 Worker 时自动回退。
+   * 后台页的 DOM 计时器会被浏览器降频。下载循环的等待使用专用 Worker 计时，
+   * 普通页面直接使用 setTimeout；不支持 Worker 时自动回退。
    */
   const BackgroundDelay = {
     worker: null,
@@ -781,6 +789,21 @@
       '并行任务数超限': 'Parallel limit reached',
       '视频分段下载并发数（越大越快，推荐不超过8）': 'Video chunk concurrency (higher is faster; recommended ≤ 8)',
       '单一任务队列内视频下载并行数（越大越快，推荐不超过4）': 'Video tasks per queue (higher is faster; recommended ≤ 4)',
+      '视频分片大小（MB）': 'Video chunk size (MB)',
+      '视频流与音频流并行下载': 'Download video and audio in parallel',
+      '全局 Range 并发上限': 'Global Range concurrency limit',
+      '失败节点冷却时间（秒）': 'Failed CDN cooldown (seconds)',
+      '自动测速优选下载线路': 'Auto-benchmark preferred CDN',
+      '每次 Range 请求的字节数；并发较高时可用 2–4 MB 降低尾延迟，分片越小请求次数越多。对之后开始的视频任务生效。':
+        'Bytes per Range request. 2–4 MB can reduce tail latency at high concurrency; smaller chunks mean more requests. Applies to videos started afterwards.',
+      '开启后同一视频的 video 流与 audio 流同时下载，通常只增加 1 路音频请求；关闭则先视频后音频。':
+        'Downloads the video and audio streams of one video simultaneously (usually one extra audio request). When off, video is downloaded first.',
+      '所有视频/音频流同时进行的 Range 请求总数上限；用于防止多个任务或音视频并行叠加后请求过密。':
+        'Upper bound for all active Range requests across video/audio streams; prevents request bursts when tasks or streams overlap.',
+      '分片请求遇到 403/429、超时或断连后，暂时跳过该 CDN 节点的秒数；0 表示关闭。':
+        'Seconds to temporarily skip a CDN host after a 403/429, timeout, or disconnect; 0 disables.',
+      '开启后对候选 CDN 做约 256 KB 的小 Range 测速并优先使用更快的节点；结果缓存 30 分钟。关闭则严格按“视频下载线路优先”排序。':
+        'Probes candidate CDNs with a small ~256 KB Range request and prefers the faster host; results cached for 30 minutes. When off, the CDN preference order is used as-is.',
       '图片下载并发数': 'Image concurrency',
       '图片请求固定间隔 + 随机间隔上限（毫秒）': 'Image interval + random jitter (ms)',
       '动态任务固定间隔 + 随机间隔上限（毫秒）': 'Post task interval + random jitter (ms)',
@@ -1075,9 +1098,20 @@
     }
     out.multiQueueEnabled = out.multiQueueEnabled === true;
     out.multiQueueLimit = clamp(parseInt(out.multiQueueLimit, 10) || DEFAULTS.multiQueueLimit, 1, 10);
+    if (sourceCfgVersion < 29) {
+      if (Number(out.videoChunkConcurrency) === 2) out.videoChunkConcurrency = DEFAULTS.videoChunkConcurrency;
+      if (Number(out.videoQueueConc) === 1) out.videoQueueConc = DEFAULTS.videoQueueConc;
+    }
     out.videoQueueConc = clamp(parseInt(out.videoQueueConc, 10) || DEFAULTS.videoQueueConc, 1, 8);
     out.videoChunkConcurrency = clamp(
       parseInt(out.videoChunkConcurrency, 10) || DEFAULTS.videoChunkConcurrency, 1, 16);
+    out.videoChunkMB = clamp(Math.round(Number(out.videoChunkMB) || DEFAULTS.videoChunkMB), 1, 16);
+    out.videoGlobalRangeConcurrency = clamp(
+      parseInt(out.videoGlobalRangeConcurrency, 10) || DEFAULTS.videoGlobalRangeConcurrency, 4, VIDEO_GLOBAL_RANGE_LIMIT);
+    const coolImport = parseInt(out.videoHostCooldownSec, 10);
+    out.videoHostCooldownSec = clamp(isNaN(coolImport) ? DEFAULTS.videoHostCooldownSec : coolImport, 0, 600);
+    out.videoStreamParallel = out.videoStreamParallel !== false;
+    out.videoCdnAuto = out.videoCdnAuto !== false;
     out.launcherHoverTipShown = out.launcherHoverTipShown === true;
     out.launcherClickTipShown = out.launcherClickTipShown === true;
     out.videoFolderTemplate = withRequiredToken(
@@ -1213,6 +1247,22 @@
     if ((Number(cfg.cfgVersion) || 0) < 28) {
       foldDownloadTimeTokens(cfg);
       cfg.cfgVersion = 28;
+      changed = true;
+    }
+    if ((Number(cfg.cfgVersion) || 0) < 29) {
+      if (Number(cfg.videoChunkConcurrency) === 2) cfg.videoChunkConcurrency = DEFAULTS.videoChunkConcurrency;
+      if (Number(cfg.videoQueueConc) === 1) cfg.videoQueueConc = DEFAULTS.videoQueueConc;
+      cfg.videoQueueConc = clamp(parseInt(cfg.videoQueueConc, 10) || DEFAULTS.videoQueueConc, 1, 8);
+      cfg.videoChunkConcurrency = clamp(
+        parseInt(cfg.videoChunkConcurrency, 10) || DEFAULTS.videoChunkConcurrency, 1, 16);
+      cfg.videoChunkMB = clamp(Math.round(Number(cfg.videoChunkMB) || DEFAULTS.videoChunkMB), 1, 16);
+      cfg.videoGlobalRangeConcurrency = clamp(
+        parseInt(cfg.videoGlobalRangeConcurrency, 10) || DEFAULTS.videoGlobalRangeConcurrency, 4, VIDEO_GLOBAL_RANGE_LIMIT);
+      const cool = parseInt(cfg.videoHostCooldownSec, 10);
+      cfg.videoHostCooldownSec = clamp(isNaN(cool) ? DEFAULTS.videoHostCooldownSec : cool, 0, 600);
+      cfg.videoStreamParallel = cfg.videoStreamParallel !== false;
+      cfg.videoCdnAuto = cfg.videoCdnAuto !== false;
+      cfg.cfgVersion = 29;
       changed = true;
     }
     if (cfg.selectMode !== 'off') {
@@ -8254,7 +8304,7 @@
         desc: !!cfg.videoAttachDesc,
       },
       subtitleFmt: cfg.videoSubtitleFmt || 'srt',
-      chunkMB: VIDEO_RANGE_CHUNK_MB,
+      chunkMB: clamp(Number(cfg.videoChunkMB) || DEFAULTS.videoChunkMB, 1, 16),
       chunkConc: clamp(
         parseInt(cfg.videoChunkConcurrency, 10) || VIDEO_RANGE_CHUNK_CONC, 1, 16),
       resume: cfg.videoResume !== false,
@@ -8293,15 +8343,25 @@
   }
 
   function cdnClassOf(u) {
-    const h = urlHost(u).toLowerCase();
+    let h = urlHost(u).toLowerCase();
+    let os = '';
+    try {
+      const x = new URL(u);
+      h = x.hostname.toLowerCase();
+      os = (x.searchParams.get('os') || '').toLowerCase();
+    } catch (e) {  }
+    if (os === 'bcache' || /^cn-.*\.bilivideo\.(com|cn)$/.test(h) || /(^|[.-])bcache([.-]|$)/.test(h)) return 'bcache';
     if (/mirror/.test(h)) return 'mirror';
-    if (/bcache/.test(h)) return 'bcache';
-    if (/upos/.test(h)) return 'upos';
+    if (os === 'upos' || /upos/.test(h)) return 'upos';
     return 'other';
   }
   function badCdnHost(u) {
     const h = urlHost(u).toLowerCase();
-    if (/mcdn|pcdn/.test(h)) return true;
+    if (/mcdn|pcdn|edge\.mountaintoys|szbdyd/.test(h)) return true;
+    try {
+      const os = (new URL(u).searchParams.get('os') || '').toLowerCase();
+      if (os === 'mcdn' || os === 'pcdn') return true;
+    } catch (e) {  }
     const m = /^[a-z][a-z0-9+.-]*:\/\/\[?[^/?#\]]+\]?:(\d+)/i.exec(String(u));
     if (m && m[1] !== '80' && m[1] !== '443') return true;
     return false;
@@ -8320,6 +8380,111 @@
     }
     list.sort((a, b) => (a.c === pv && b.c !== pv ? -1 : b.c === pv && a.c !== pv ? 1 : 0) || (a.c - b.c));
     return list.map((x) => x.u);
+  }
+
+  const VideoHostCooldown = new Map();
+  function videoHostCooldownActive(u) {
+    const h = urlHost(u).toLowerCase();
+    const until = VideoHostCooldown.get(h) || 0;
+    if (until > Date.now()) return true;
+    if (until) VideoHostCooldown.delete(h);
+    return false;
+  }
+  function videoHostCooldownMark(u) {
+    const sec = clamp(parseInt(cfg.videoHostCooldownSec, 10) || 0, 0, 600);
+    if (!sec) return;
+    VideoHostCooldown.set(urlHost(u).toLowerCase(), Date.now() + sec * 1000);
+  }
+  function videoHostCooldownClear(u) {
+    VideoHostCooldown.delete(urlHost(u).toLowerCase());
+  }
+
+  const CDN_SPEED_CACHE = new Map();
+  const CDN_SPEED_TTL_MS = 30 * 60 * 1000;
+  const CDN_SPEED_FAIL_TTL_MS = 60 * 1000;
+
+  function cdnSpeedOf(u) {
+    const h = urlHost(u).toLowerCase();
+    const e = CDN_SPEED_CACHE.get(h);
+    if (!e) return null;
+    if (Date.now() - e.at > (e.failed ? CDN_SPEED_FAIL_TTL_MS : CDN_SPEED_TTL_MS)) {
+      CDN_SPEED_CACHE.delete(h);
+      return null;
+    }
+    return e.failed ? 0 : e.mbps;
+  }
+
+  async function probeCdnHost(url, opt) {
+    const o = opt || {};
+    const held = await VideoRangeGate.acquire(o.cancel);
+    if (!held) throw new Error('请求已取消');
+    const t0 = Date.now();
+    let r;
+    try {
+      r = await gmRequest({
+        url: url,
+        headers: Object.assign({}, UA_HEADERS, {
+          Range: 'bytes=0-262143',
+          Referer: o.referer || 'https://www.bilibili.com/',
+        }),
+        responseType: 'arraybuffer',
+        timeout: 8000,
+        cancel: o.cancel,
+      });
+    } finally {
+      VideoRangeGate.release();
+    }
+    const len = (r && r.response && r.response.byteLength) || 0;
+    if (!r || (r.status !== 206 && r.status !== 200) || len < 1024) {
+      throw new Error('HTTP ' + ((r && r.status) || 0));
+    }
+    if (r.status === 200 && len > 2 * 1024 * 1024) throw new Error('节点不支持 Range');
+    return Math.max(0, len / 1048576 / Math.max(0.001, (Date.now() - t0) / 1000));
+  }
+
+  async function rankUrlsBySpeed(urls, opt) {
+    const o = opt || {};
+    if (cfg.videoCdnAuto === false || !Array.isArray(urls) || urls.length < 2) return urls;
+    const firstByHost = new Map();
+    for (let i = 0; i < urls.length; i++) {
+      const h = urlHost(urls[i]).toLowerCase();
+      if (h && !firstByHost.has(h)) firstByHost.set(h, urls[i]);
+    }
+    const hosts = Array.from(firstByHost.keys()).filter((h) => {
+      const c = cdnClassOf(firstByHost.get(h));
+      return c === 'mirror' || c === 'upos' || c === 'bcache';
+    });
+    const missing = hosts.filter((h) => {
+      const u = firstByHost.get(h);
+      return cdnSpeedOf(u) === null && !videoHostCooldownActive(u);
+    });
+    for (let i = 0; i < missing.length; i += 2) {
+      if (o.cancel && o.cancel.aborted) break;
+      const batch = missing.slice(i, i + 2);
+      await Promise.all(batch.map(async (h) => {
+        const u = firstByHost.get(h);
+        try {
+          const mbps = await probeCdnHost(u, o);
+          CDN_SPEED_CACHE.set(h, { at: Date.now(), mbps: mbps });
+        } catch (e) {
+          CDN_SPEED_CACHE.set(h, { at: Date.now(), failed: true });
+          videoHostCooldownMark(u);
+        }
+      }));
+    }
+    const scored = urls.map((u, i) => ({ u: u, i: i, s: cdnSpeedOf(u) }));
+    if (scored.every((x) => x.s === null)) return urls;
+    scored.sort((a, b) => {
+      const av = a.s == null ? -1 : a.s;
+      const bv = b.s == null ? -1 : b.s;
+      return (bv - av) || (a.i - b.i);
+    });
+    const ordered = scored.map((x) => x.u);
+    if (cfg.debugLog) {
+      LOG.sys('CDN 自动测速排序：' + scored.map((x) => urlHost(x.u) + ' '
+        + (x.s == null ? '?' : x.s.toFixed(1) + 'MB/s')).join(' · '));
+    }
+    return ordered;
   }
 
   function qualityCandidates(ids, prefer) {
@@ -8540,8 +8705,11 @@
   async function vFetchRange(urls, from, to, o) {
     const opt = o || {};
     if (!(opt.rangeIgnoreUrls instanceof Set)) opt.rangeIgnoreUrls = new Set();
-    const ordered = (urls || []).slice().sort((a, b) =>
-      (opt.rangeIgnoreUrls.has(a) ? 1 : 0) - (opt.rangeIgnoreUrls.has(b) ? 1 : 0));
+    const ordered = (urls || []).slice().sort((a, b) => {
+      const pa = (opt.rangeIgnoreUrls.has(a) || videoHostCooldownActive(a)) ? 1 : 0;
+      const pb = (opt.rangeIgnoreUrls.has(b) || videoHostCooldownActive(b)) ? 1 : 0;
+      return pa - pb;
+    });
     const referers = [
       'https://www.bilibili.com/video/' + (opt.bvid || ''),
       'https://www.bilibili.com/',
@@ -8551,6 +8719,7 @@
     for (let ui = 0; ui < ordered.length; ui++) {
       if (opt.cancel && opt.cancel.aborted) throw new Error('请求已取消');
       const url = ordered[ui];
+      let urlFailed = false;
       for (let ri = 0; ri < referers.length; ri++) {
         try {
           const gateHeld = await VideoRangeGate.acquire(opt.cancel);
@@ -8587,10 +8756,14 @@
                   buf: all.slice(from, Math.min(to + 1, len)), status: 200, url: url,
                   total: len, crEnd: len - 1, noRange: true,
                 };
+                urlFailed = false;
+                videoHostCooldownClear(url);
                 break;
               }
+              videoHostCooldownClear(url);
               return { buf: all, status: 200, url: url, total: 0, crEnd: -1 };
             }
+            videoHostCooldownClear(url);
             return {
               buf: r.response, status: r.status, url: url,
               total: cr ? (Number(cr[3]) || 0) : 0,
@@ -8599,13 +8772,16 @@
             };
           }
           lastErr = new Error('HTTP ' + r.status + ' @ ' + urlHost(url));
+          urlFailed = true;
           if (r.status === 429) await sleep(500 + rand(500));
         } catch (e) {
           if (opt.cancel && opt.cancel.aborted) throw e;
           lastErr = e;
+          urlFailed = true;
         }
         if (!/HTTP (401|403|412|429|5\d\d)/.test(String((lastErr && lastErr.message) || ''))) break;
       }
+      if (urlFailed) videoHostCooldownMark(url);
     }
     if (lastNoRange) return lastNoRange;
     throw lastErr || new Error('分片下载失败');
@@ -9343,6 +9519,7 @@
     const preset = Object.assign({}, job.preset || o.preset || videoPreset(), {
       chunkConc: clamp(
         parseInt(cfg.videoChunkConcurrency, 10) || VIDEO_RANGE_CHUNK_CONC, 1, 16),
+      chunkMB: clamp(Number(cfg.videoChunkMB) || DEFAULTS.videoChunkMB, 1, 16),
     });
     const key = job.uid + '|' + job.meta.id;
     const bvid = String(job.bvid || (job.meta && job.meta.bvid) || '');
@@ -9428,6 +9605,20 @@
     (pick.notes || []).forEach((n) => LOG.sys('视频回退说明：' + n));
     const dur = pick.duration || info.duration || 0;
 
+    if (cfg.videoCdnAuto !== false) {
+      try {
+        if (pick.videoUrls) pick.videoUrls = await rankUrlsBySpeed(pick.videoUrls, { bvid: bvid });
+        if (pick.audioUrls) pick.audioUrls = await rankUrlsBySpeed(pick.audioUrls, { bvid: bvid });
+        if (pick.parts) {
+          for (let pi = 0; pi < pick.parts.length; pi++) {
+            pick.parts[pi].urls = await rankUrlsBySpeed(pick.parts[pi].urls, { bvid: bvid });
+          }
+        }
+      } catch (e) {
+        LOG.sys('CDN 自动测速失败，已按原线路顺序继续：' + ((e && e.message) || e));
+      }
+    }
+
     const plan = [];
     if (pick.kind === 'dash') {
       plan.push({
@@ -9494,7 +9685,8 @@
     task.done = 0;
     UI.renderQueue(true);
 
-    const aborted = () => !!(job.aborted || task.removed
+    let streamAbort = false;
+    const aborted = () => !!(streamAbort || job.aborted || task.removed
       || (o.batch && (DL.stopping || (o.group && o.group.stopping))));
     const saved = [];
     const artifacts = [];
@@ -9505,9 +9697,29 @@
       if (!task.artifacts.some((x) => x.dir === a.dir && x.name === a.name)) task.artifacts.push(a);
     };
     const streams = [];
-    let okBytes = 0;
-    for (let i = 0; i < plan.length; i++) {
-      const s = plan[i];
+    const streamCancelTokens = new Set();
+    task.networkCancel = {
+      abort() {
+        streamCancelTokens.forEach((token) => {
+          try { token.abort(); } catch (e) {  }
+        });
+      },
+    };
+    let completedBytes = 0;
+    const progressByStream = new Map();
+    const syncTaskDone = () => {
+      let active = 0;
+      progressByStream.forEach((v) => { active += v; });
+      task.done = completedBytes + active;
+    };
+    const finishPlanItem = (idx, bytes) => {
+      progressByStream.delete(idx);
+      completedBytes += bytes || 0;
+      syncTaskDone();
+      UI.renderQueue();
+    };
+    const processPlanItem = async (s, idx) => {
+      if (aborted()) return { aborted: true, reason: '已中止' };
       const tgt = await FS.withNameLock(dirKey || dirRelPath || 'video', async () => {
         const target = await resolveVideoTargets(
           dirHandle, dirNames, base + s.suffix, s.ext,
@@ -9523,12 +9735,11 @@
       }
       if (tgt.skip) {
         LOG.sys('视频文件已存在，已按用户选择跳过本文件：' + tgt.finalName);
-        okBytes += s.expect || 0;
-        task.done = okBytes;
+        finishPlanItem(idx, s.expect || 0);
         saved.push(tgt.finalName);
         artifacts.push({ dir: dirRelPath, name: tgt.finalName });
         streams.push({ kind: s.kind, name: tgt.finalName, bytes: 0 });
-        continue;
+        return;
       }
       if (!dirHandle) {
         toast('未绑定目录：无法续传与混流，本次改为浏览器下载', 'warn');
@@ -9545,11 +9756,10 @@
           },
         });
         if (!bd || !bd.ok) throw (bd && bd.err) || new Error('浏览器下载未开始');
-        okBytes += s.expect || 0;
-        task.done = okBytes;
+        finishPlanItem(idx, s.expect || 0);
         saved.push(tgt.finalName);
         streams.push({ kind: s.kind, name: tgt.finalName, bytes: 0, browser: true });
-        continue;
+        return;
       }
       LOG.sys('开始下载' + s.desc + '：' + tgt.finalName + (tgt.resume ? '（发现未完成文件，继续续传）' : ''));
       const parts = s.parts || [{ urls: s.urls, expect: s.expect }];
@@ -9557,15 +9767,16 @@
         bvid: bvid, cid: cid, kind: s.kind, qn: pick.qn,
         codec: (s.kind === 'audio' ? pick.audio && pick.audio.codecs : pick.video && pick.video.codec) || '',
         streamId: (s.kind === 'audio' ? pick.audio && pick.audio.id : pick.video && pick.video.id) || 0,
-        format: preset.format, chunkMB: VIDEO_RANGE_CHUNK_MB,
+        format: preset.format, chunkMB: preset.chunkMB,
         conc: clamp(parseInt(preset.chunkConc, 10) || VIDEO_RANGE_CHUNK_CONC, 1, 16),
         resume: preset.resume !== false, aborted: aborted,
         wait: () => DL.waitIfPaused(o.group || QUEUES.get(job.groupId)),
         stateName: tgt.stateName, directFinal: !!tgt.direct,
-        onCancelReady: (token) => { task.networkCancel = token; },
-        onCancelDone: (token) => { if (task.networkCancel === token) task.networkCancel = null; },
+        onCancelReady: (token) => { streamCancelTokens.add(token); },
+        onCancelDone: (token) => { streamCancelTokens.delete(token); },
         onProgress: (w, total) => {
-          task.done = okBytes + w;
+          progressByStream.set(idx, Math.max(0, Number(w) || 0));
+          syncTaskDone();
           UI.renderQueue();
           if (job.progressHook) { try { job.progressHook(w, total); } catch (e) {  } }
         },
@@ -9597,11 +9808,10 @@
         });
         if (!bd || !bd.ok) throw (bd && bd.err) || new Error('浏览器下载未开始');
         browserFallback = true;
-        okBytes += s.expect || 0;
-        task.done = okBytes;
+        finishPlanItem(idx, s.expect || 0);
         saved.push(tgt.finalName);
         streams.push({ kind: s.kind, name: tgt.finalName, bytes: 0, browser: true });
-        continue;
+        return;
       }
       if (!r.ok) {
         if (r.aborted) {
@@ -9610,8 +9820,7 @@
         }
         throw new Error(r.reason || '下载失败');
       }
-      okBytes += r.bytes || 0;
-      task.done = okBytes;
+      finishPlanItem(idx, r.bytes || 0);
       task.total = Math.max(0, (task.total || 0) - (s.expect || 0) + (r.total || s.expect || 0));
       await FS.removeIn(dirHandle, tgt.stateName);
       if (!tgt.direct) {
@@ -9625,6 +9834,30 @@
       artifacts.push(aa); rememberArtifact(aa);
       streams.push({ kind: s.kind, name: tgt.finalName, bytes: r.bytes || 0 });
       LOG.ok('已保存：' + (subdirRel ? subdirRel + '/' : '') + tgt.finalName + '（' + fmtBytes(r.bytes || 0) + '）');
+    };
+
+    const canParallel = cfg.videoStreamParallel !== false && !!dirHandle && plan.length > 1
+      && plan.every((s) => !(s.parts && s.parts.length > 1));
+    if (canParallel) {
+      let firstErr = null;
+      const results = await Promise.all(plan.map((s, idx) => processPlanItem(s, idx).catch((e) => {
+        streamAbort = true;
+        if (!firstErr) {
+          firstErr = e;
+          streamCancelTokens.forEach((token) => {
+            try { token.abort(); } catch (err) {  }
+          });
+        }
+        return { error: e };
+      })));
+      if (firstErr) throw firstErr;
+      const stopped = results.find((x) => x && x.aborted);
+      if (stopped) return stopped;
+    } else {
+      for (let i = 0; i < plan.length; i++) {
+        const stopped = await processPlanItem(plan[i], i);
+        if (stopped && stopped.aborted) return stopped;
+      }
     }
 
     if (browserFallback) {
@@ -12056,7 +12289,7 @@
         if (/^\d+$/.test(mid)) return { uid: mid, name: '' };
       }
     } catch (e) {  }
-    /* 动态首页的卡片 DOM 偶尔不带作者链接，改从卡片 Vue 数据取 mid。 */
+    /* 动态首页的卡片 DOM 缺少作者链接时，从卡片 Vue 数据取 mid。 */
     if (PAGE.kind === 'dynamic') {
       try {
         const va = dynamicVueAuthor(card);
@@ -15686,7 +15919,8 @@
     ],
     '并发控制': [
       'multiQueueEnabled', 'multiQueueLimit', 'queueRelay', 'videoChunkConcurrency',
-      'videoQueueConc', 'imgConcurrency',
+      'videoQueueConc', 'imgConcurrency', 'videoChunkMB', 'videoStreamParallel',
+      'videoGlobalRangeConcurrency', 'videoHostCooldownSec', 'videoCdnAuto',
     ],
     '请求间隔': [
       'intervalImg', 'jitterImg', 'intervalJob', 'jitterJob', 'intervalList',
@@ -16097,6 +16331,12 @@
       R.videoChunkConcLabel = el('span', { class: 'bd-mini', text: '' });
       R.vidConc = el('input', { type: 'range', min: '1', max: '8', step: '1' });
       R.vidConcLabel = el('span', { class: 'bd-mini', text: '' });
+      R.videoChunkMB = el('input', { type: 'number', min: '1', max: '16', step: '1' });
+      R.chkStreamParallel = el('input', { type: 'checkbox' });
+      R.globalRangeConc = el('input', { type: 'range', min: '4', max: '64', step: '1' });
+      R.globalRangeConcLabel = el('span', { class: 'bd-mini', text: '' });
+      R.hostCooldown = el('input', { type: 'number', min: '0', max: '600', step: '5' });
+      R.chkCdnAuto = el('input', { type: 'checkbox' });
       R.multiQueueSwitchRow = el('label', {
         class: 'bd-switch bd-tip',
         'data-tip': '高风险。降低上限或关闭开关只限制新队列，不会中断正在运行的队列。',
@@ -16203,6 +16443,20 @@
         ]),
         R.vidConc,
         R.videoConcurrencyPresets,
+        tipLabel('视频分片大小（MB）',
+          '每次 Range 请求的字节数；并发较高时可用 2–4 MB 降低尾延迟，分片越小请求次数越多。对之后开始的视频任务生效。'),
+        R.videoChunkMB,
+        tipSwitch(R.chkStreamParallel, '视频流与音频流并行下载',
+          '开启后同一视频的 video 流与 audio 流同时下载，通常只增加 1 路音频请求；关闭则先视频后音频。'),
+        tipLabel('全局 Range 并发上限',
+          '所有视频/音频流同时进行的 Range 请求总数上限；用于防止多个任务或音视频并行叠加后请求过密。',
+          [R.globalRangeConcLabel]),
+        R.globalRangeConc,
+        tipLabel('失败节点冷却时间（秒）',
+          '分片请求遇到 403/429、超时或断连后，暂时跳过该 CDN 节点的秒数；0 表示关闭。'),
+        R.hostCooldown,
+        tipSwitch(R.chkCdnAuto, '自动测速优选下载线路',
+          '开启后对候选 CDN 做约 256 KB 的小 Range 测速并优先使用更快的节点；结果缓存 30 分钟。关闭则严格按“视频下载线路优先”排序。'),
         el('div', {
           class: 'bd-lbl',
           title: '图片任务使用独立并发，但会与视频任务互斥。',
@@ -16439,10 +16693,17 @@
           parseInt(cfg.videoChunkConcurrency, 10) || DEFAULTS.videoChunkConcurrency, 1, 16));
         R.vidConcLabel.textContent = String(clamp(
           parseInt(cfg.videoQueueConc, 10) || DEFAULTS.videoQueueConc, 1, 8));
+        R.globalRangeConcLabel.textContent = String(clamp(
+          parseInt(cfg.videoGlobalRangeConcurrency, 10) || DEFAULTS.videoGlobalRangeConcurrency, 4, 64));
       };
       syncVideoParallelLabels();
       R.videoChunkConc.addEventListener('input', syncVideoParallelLabels);
       R.vidConc.addEventListener('input', syncVideoParallelLabels);
+      bindNum(R.videoChunkMB, 'videoChunkMB', 1, 16);
+      bindChk(R.chkStreamParallel, 'videoStreamParallel');
+      bindNumLive(R.globalRangeConc, 'videoGlobalRangeConcurrency', 4, 64, syncVideoParallelLabels);
+      bindNum(R.hostCooldown, 'videoHostCooldownSec', 0, 600);
+      bindChk(R.chkCdnAuto, 'videoCdnAuto');
 
       bindNum(R.maxPosts, 'maxPosts', 0, 100000);
       const syncMultiQueueSettings = () => {
@@ -16666,7 +16927,7 @@
     applyVideoConcurrencyPreset(profile) {
       const presets = {
         safe: { chunk: 2, queue: 1, label: '保守' },
-        balanced: { chunk: 4, queue: 2, label: '推荐' },
+        balanced: { chunk: 6, queue: 2, label: '推荐' },
         fast: { chunk: 8, queue: 4, label: '激进' },
       };
       const preset = presets[profile] || presets.balanced;
@@ -20676,4 +20937,3 @@
     try { console.error('[' + PRODUCT_NAME + '] 启动失败', e); } catch (err) {  }
   });
 })();
-
